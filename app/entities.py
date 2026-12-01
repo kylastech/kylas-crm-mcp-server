@@ -1,7 +1,12 @@
 """Per-entity logic and tools: lead, contact, task, deal, company, meeting, call log, quotation, notes, lookups."""
 
 import asyncio
-from typing import Any, Dict, List, Optional, Tuple
+import html as html_lib
+import json
+import re
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union
+
+from pydantic import BaseModel, Field
 
 from app.config import DEFAULT_TIMEZONE, logger
 from app.server import mcp
@@ -4390,6 +4395,485 @@ async def add_note(entity_type: str, entity_id: int, note_text: str) -> str:
         return f"✗ Failed to add note: {e.message}\n  Details: {e.response_body}"
     except Exception as e:
         logger.exception("add_note")
+        return f"✗ Unexpected error: {str(e)}"
+
+
+# ---------------------------------------------------------------------------
+# NOTES: one generic search over every place Kylas stores notes (SD-32496)
+#
+# Contracts verified against the code of sd-productivity #616 (6c31d77), sd-call #467
+# (33151be) and sd-meetings #644 (8154bf8); they release together. EVERY endpoint
+# needs at least one rule (empty -> 400/422), so "no filter" sends createdAt is_not_null.
+# One note.search call = ONE endpoint below (no fan-out; "all" = the client calls per type).
+#   lead/deal/contact/company -> productivity POST /v1/notes/search/{entity}        page from 0
+#       entityId (in/equal) optional; createdBy, ownerId, createdAt
+#   task/meeting/call_log by id -> productivity POST /v1/notes/search/{entity}      page from 0
+#       entityId REQUIRED and the ONLY rule allowed (author/date rules -> 400 007041);
+#       meeting/call_log there only hold notes added via /v1/notes/relation
+#   task     -> productivity POST /v1/notes/tasks/related/search                   page from 0
+#   call_log -> sd-call     POST /v1/call-logs/notes/related/search                 page from 1
+#   meeting  -> sd-meetings POST /v1/meetings/notes/related/search                  page from 1
+#       entityType + entityId (equal) optional parent LEAD/DEAL/CONTACT/COMPANY, both or neither;
+#       createdBy, createdAt (NO ownerId); sort createdAt,desc|asc only; size 1..100
+# Rules we send (the subset every endpoint accepts), ANDed:
+#   createdBy / ownerId (long)  equal, not_equal, in, not_in, is_null, is_not_null
+#                               in/not_in MUST be a JSON array (all three reject a comma string now)
+#   createdAt (date)  greater, greater_or_equal, less, less_or_equal, between, not_between,
+#                     is_null, is_not_null - full ISO with offset (Ruby also takes equal; productivity doesn't)
+# Only productivity knows relative dates, so the server resolves them here (same
+# rules as productivity's RollingDateFilter) and every store gets absolute ranges.
+# ---------------------------------------------------------------------------
+
+_NOTE_PARENT_TYPES = ("lead", "deal", "contact", "company")
+_NOTE_TYPES = _NOTE_PARENT_TYPES + ("task", "meeting", "call_log")
+_NOTE_RELATED_PATHS = {"task": ("/v1/notes/tasks/related/search", 0),
+                       "call_log": ("/v1/call-logs/notes/related/search", 1),
+                       "meeting": ("/v1/meetings/notes/related/search", 1)}
+_NOTE_MAX_SIZE = 100
+_NOTE_DEFAULT_SIZE = 10
+_NOTE_MAX_TEXT = 2000
+_NOTE_USER_OPERATORS = ("equal", "not_equal", "in", "not_in", "is_null", "is_not_null")  # createdBy, ownerId
+_NOTE_CREATED_AT_OPERATORS = ("greater", "greater_or_equal", "less", "less_or_equal",
+                              "between", "not_between", "is_null", "is_not_null")
+_NOTE_RELATIVE_DATE_OPERATORS = (
+    "today", "yesterday", "tomorrow", "last_seven_days", "last_fifteen_days", "last_thirty_days",
+    "next_seven_days", "next_fifteen_days", "next_thirty_days", "current_week", "last_week", "next_week",
+    "current_month", "last_month", "next_month", "current_quarter", "last_quarter", "next_quarter",
+    "current_year", "last_year", "next_year", "week_to_date", "month_to_date", "quarter_to_date",
+    "year_to_date", "before_current_date_and_time", "after_current_date_and_time", "last_n_days", "next_n_days",
+)
+_NOTE_NO_VALUE = ("is_null", "is_not_null")
+_NOTE_MATCH_ALL = {"id": "createdAt", "field": "createdAt", "type": "date", "operator": "is_not_null", "value": None}
+_NOTE_ALIASES = {"call": "call_log", "calls": "call_log", "call_logs": "call_log", "calllog": "call_log",
+                 "meetings": "meeting", "tasks": "task", "leads": "lead", "contacts": "contact",
+                 "deals": "deal", "companies": "company"}
+
+
+class _NotesUnavailable(Exception):
+    """This Kylas environment does not have that store's search route yet (404 on the route)."""
+
+
+def _note_kind(value: Any, allowed: Tuple[str, ...], name: str) -> str:
+    raw = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    kind = _NOTE_ALIASES.get(raw, raw)
+    if kind not in allowed:
+        raise ValueError(f"Invalid {name}: '{value}'. Must be one of: {', '.join(allowed)}")
+    return kind
+
+
+def _note_html_to_text(value: Any) -> str:
+    """Notes are stored as HTML (<div>..</div>); return readable plain text."""
+    if not isinstance(value, str):
+        return "" if value is None else str(value)
+    text = re.sub(r"(?i)<br\s*/?>|</(div|p|li|h[1-6])>", "\n", value)
+    text = re.sub(r"(?i)<li[^>]*>", "• ", text)
+    text = html_lib.unescape(re.sub(r"<[^>]+>", "", text))
+    lines = [ln.strip() for ln in text.replace("\xa0", " ").splitlines()]
+    return "\n".join(ln for ln in lines if ln)
+
+
+def _normalize_note(note: Dict[str, Any], id_names: Dict[str, Any]) -> Dict[str, Any]:
+    """A note from any store, in one compact shape: {id, text, by:{id,name}, at, on}."""
+    author = note.get("createdBy")
+    if isinstance(author, dict):  # sd-call / sd-meetings embed the author
+        by = {"id": author.get("id"), "name": author.get("name")}
+    else:  # sd-productivity sends the id and names it in metaData.idNameStore
+        by = {"id": author, "name": id_names.get(str(author))}
+    # "{{USER_33}}" is how a mention is stored; the note carries the names.
+    mentioned = {str(m.get("id")): m.get("name") for m in (note.get("mentions") or []) if isinstance(m, dict)}
+    text = re.sub(r"\{\{USER_(\d+)\}\}", lambda m: "@" + (mentioned.get(m.group(1)) or f"user {m.group(1)}"),
+                  _note_html_to_text(note.get("description")))
+    out = {"id": note.get("id"), "text": text, "by": by, "at": _epoch_to_iso_utc(note.get("createdAt"))}
+    if len(text) > _NOTE_MAX_TEXT:
+        out["text"], out["truncated"] = text[:_NOTE_MAX_TEXT] + "…", True
+    on = next((note.get(k) for k in ("callId", "meetingId", "entityId", "sourceEntityId") if note.get(k) is not None), None)
+    if on is not None:
+        out["on"] = on  # the record / call log / meeting / task id the note is written on
+    return out
+
+
+def _note_zone(time_zone: str):
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    try:
+        return ZoneInfo(time_zone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError(f"Invalid time_zone: '{time_zone}'. Use the IANA name from get_current_user.")
+
+
+def _note_iso(dt) -> str:
+    from zoneinfo import ZoneInfo
+    dt = dt.astimezone(ZoneInfo("UTC"))
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def _note_utc(value: Any, time_zone: str, end: bool) -> str:
+    """A date ("2026-11-01": the whole day in time_zone) or ISO datetime -> UTC ISO."""
+    from datetime import datetime, time as dtime
+    tz = _note_zone(time_zone)
+    text = str(value).strip()
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            day = datetime.strptime(text, "%Y-%m-%d").date()
+            dt = datetime.combine(day, dtime(23, 59, 59, 999000) if end else dtime(0, 0), tzinfo=tz)
+        else:
+            dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=tz)
+    except ValueError:
+        raise ValueError(f"Invalid date '{value}': use YYYY-MM-DD or an ISO datetime.")
+    return _note_iso(dt)
+
+
+def _note_relative(operator: str, days: Any, time_zone: str, now=None) -> Tuple[str, Any]:
+    """
+    A relative createdAt operator -> (absolute operator, value), the way
+    sd-productivity's RollingDateFilter resolves it (weeks start on Monday;
+    "last N days" ends yesterday, "next N days" starts tomorrow).
+    """
+    import calendar
+    from datetime import datetime, timedelta
+    tz = _note_zone(time_zone)
+    now = (now or datetime.now(tz)).astimezone(tz)
+    if operator == "before_current_date_and_time":
+        return "less", _note_iso(now)
+    if operator == "after_current_date_and_time":
+        return "greater", _note_iso(now)
+    day0 = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    end_of = lambda d: d.replace(hour=23, minute=59, second=59, microsecond=999000)
+
+    def month_start(year: int, month: int):
+        while month < 1:
+            month, year = month + 12, year - 1
+        while month > 12:
+            month, year = month - 12, year + 1
+        return day0.replace(year=year, month=month, day=1)
+
+    def month_end(year: int, month: int):
+        first = month_start(year, month)
+        return end_of(first.replace(day=calendar.monthrange(first.year, first.month)[1]))
+
+    monday = day0 - timedelta(days=day0.weekday())
+    q_first = (day0.month - 1) // 3 * 3 + 1
+    rolling = {"seven": 7, "fifteen": 15, "thirty": 30}
+    if operator in ("last_n_days", "next_n_days"):
+        try:
+            n = int(days)
+        except (TypeError, ValueError):
+            raise ValueError(f"createdAt {operator} needs the number of days (1-364) as value.")
+        if not 0 < n < 365:
+            raise ValueError(f"createdAt {operator} takes 1-364 days.")
+        operator = operator.replace("_n_", f"_{n}_")
+    m = re.fullmatch(r"(last|next)_(\w+?)_days", operator)
+    if m:
+        n = rolling.get(m.group(2)) or (int(m.group(2)) if m.group(2).isdigit() else 0)
+        if not 0 < n < 365:
+            raise ValueError(f"Relative date '{operator}': the number of days must be 1-364.")
+        start, end = ((day0 - timedelta(days=n), end_of(day0 - timedelta(days=1))) if m.group(1) == "last"
+                      else (day0 + timedelta(days=1), end_of(day0 + timedelta(days=n))))
+    elif operator in ("today", "yesterday", "tomorrow"):
+        d = day0 + timedelta(days={"today": 0, "yesterday": -1, "tomorrow": 1}[operator])
+        start, end = d, end_of(d)
+    elif operator.endswith("_week"):
+        shift = {"current": 0, "last": -7, "next": 7}[operator.split("_")[0]]
+        start = monday + timedelta(days=shift)
+        end = end_of(start + timedelta(days=6))
+    elif operator.endswith("_month"):
+        shift = {"current": 0, "last": -1, "next": 1}[operator.split("_")[0]]
+        start, end = month_start(day0.year, day0.month + shift), month_end(day0.year, day0.month + shift)
+    elif operator.endswith("_quarter"):
+        shift = {"current": 0, "last": -3, "next": 3}[operator.split("_")[0]]
+        start, end = month_start(day0.year, q_first + shift), month_end(day0.year, q_first + shift + 2)
+    elif operator.endswith("_year"):
+        year = day0.year + {"current": 0, "last": -1, "next": 1}[operator.split("_")[0]]
+        start, end = day0.replace(year=year, month=1, day=1), end_of(day0.replace(year=year, month=12, day=31))
+    elif operator.endswith("_to_date"):
+        start = {"week": monday, "month": day0.replace(day=1), "quarter": month_start(day0.year, q_first),
+                 "year": day0.replace(month=1, day=1)}[operator.split("_")[0]]
+        end = end_of(day0)
+    else:
+        raise ValueError(f"Unknown relative date '{operator}'.")
+    return "between", [_note_iso(start), _note_iso(end)]
+
+
+def _note_user_ids(value: Any, field: str = "createdBy") -> List[int]:
+    items = value if isinstance(value, list) else str(value).split(",")
+    try:
+        ids = [int(str(v).strip()) for v in items if str(v).strip()]
+    except ValueError:
+        ids = []
+    if not ids or any(i <= 0 for i in ids):
+        raise ValueError(f"{field} needs user ids (resolve names via user.lookup).")
+    return ids
+
+
+def _note_ids(value: Any, name: str) -> List[int]:
+    items = value if isinstance(value, list) else [value]
+    try:
+        ids = [int(v) for v in items if v not in (None, "")]
+    except (TypeError, ValueError):
+        ids = []
+    if not ids or any(i <= 0 for i in ids):
+        raise ValueError(f"{name} must be a positive integer or a list of them.")
+    return ids
+
+
+def _note_rules(payload: Dict[str, Any], time_zone: str) -> List[Dict[str, Any]]:
+    """createdBy/ownerId/createdAt rules from the shortcuts and "filters", relative dates resolved.
+    in/not_in always go out as a JSON array: every note search rejects any other shape."""
+    rules: List[Dict[str, Any]] = []
+
+    def user_rule(field: str, operator: str, value: Any) -> Dict[str, Any]:
+        if operator not in _NOTE_USER_OPERATORS:
+            raise ValueError(f"{field} operator '{operator}' is not supported. Use one of: "
+                             f"{', '.join(_NOTE_USER_OPERATORS)}.")
+        if operator in _NOTE_NO_VALUE:
+            value = None
+        else:
+            value = _note_user_ids(value, field)
+            if operator in ("equal", "not_equal"):
+                if len(value) != 1:
+                    raise ValueError(f"{field} {operator} takes one user id; use in / not_in for several.")
+                value = value[0]
+        return {"id": field, "field": field, "type": "long", "operator": operator, "value": value}
+
+    def created_at_rule(operator: str, value: Any) -> Dict[str, Any]:
+        if operator in _NOTE_RELATIVE_DATE_OPERATORS or re.fullmatch(r"(last|next)_\d+_days", operator):
+            operator, value = _note_relative(operator, value, time_zone)
+        elif operator not in _NOTE_CREATED_AT_OPERATORS:
+            raise ValueError(f"createdAt operator '{operator}' is not supported. Use one of: "
+                             f"{', '.join(_NOTE_CREATED_AT_OPERATORS)}, or a relative one (today, "
+                             f"current_week, last_n_days, ...).")
+        elif operator in _NOTE_NO_VALUE:
+            value = None
+        elif operator in ("between", "not_between"):
+            if not isinstance(value, list) or len(value) != 2:
+                raise ValueError(f"createdAt {operator} needs [from, to].")
+            value = [_note_utc(value[0], time_zone, end=False), _note_utc(value[1], time_zone, end=True)]
+        else:
+            value = _note_utc(value, time_zone, end=operator in ("greater", "less_or_equal"))
+        return {"id": "createdAt", "field": "createdAt", "type": "date", "operator": operator, "value": value}
+
+    for key, field in (("created_by", "createdBy"), ("owner", "ownerId")):
+        if payload.get(key) not in (None, "", []):
+            ids = _note_user_ids(payload[key], field)
+            rules.append(user_rule(field, "equal" if len(ids) == 1 else "in", ids))
+    start, end, period = payload.get("created_from"), payload.get("created_to"), payload.get("date_range")
+    if period and (start or end):
+        raise ValueError("Send date_range or created_from/created_to, not both.")
+    if period:
+        rules.append(created_at_rule(str(period).strip().lower(), None))
+    elif start and end:
+        rules.append(created_at_rule("between", [start, end]))
+    elif start:
+        rules.append(created_at_rule("greater_or_equal", start))
+    elif end:
+        rules.append(created_at_rule("less_or_equal", end))
+
+    for f in payload.get("filters") or []:
+        if not isinstance(f, dict):
+            raise ValueError("Each filter is {field, operator, value}.")
+        field = str(f.get("field") or "").strip()
+        operator = str(f.get("operator") or "").strip().lower()
+        if field in ("createdBy", "ownerId"):
+            rules.append(user_rule(field, operator, f.get("value")))
+        elif field == "createdAt":
+            rules.append(created_at_rule(operator, f.get("value")))
+        else:
+            raise ValueError(f"Filter field '{field}' is not supported; only createdBy, ownerId and createdAt. "
+                             f"For a record use entity_type + entity_id.")
+    return rules
+
+
+def _note_plan(entity_type: Optional[str], ids: Optional[List[int]],
+               written_on: List[str]) -> Dict[str, Tuple[str, int, List[Dict[str, Any]]]]:
+    """store -> (path, first page, record rules). The one place that knows the routing."""
+    def rule(field: str, rtype: str, operator: str, value: Any) -> Dict[str, Any]:
+        return {"id": field, "field": field, "type": rtype, "operator": operator, "value": value}
+
+    plan: Dict[str, Tuple[str, int, List[Dict[str, Any]]]] = {}
+    one = ids[0] if ids and len(ids) == 1 else None
+    for store in written_on:
+        if store in _NOTE_PARENT_TYPES:  # notes written on the record itself
+            rules = [rule("entityId", "long", "in", ids)] if store == entity_type and ids else []
+            plan[store] = (f"/v1/notes/search/{store}", 0, rules)
+        elif entity_type == store and ids:  # one task/meeting/call: only productivity filters by its id
+            plan[store] = (f"/v1/notes/search/{store}", 0, [rule("entityId", "long", "in", ids)])
+        else:  # task/meeting/call notes, optionally of one lead/deal/contact/company
+            rules = ([rule("entityType", "string", "equal", entity_type.upper()), rule("entityId", "long", "equal", one)]
+                     if entity_type in _NOTE_PARENT_TYPES and one else [])
+            path, base = _NOTE_RELATED_PATHS[store]
+            plan[store] = (path, base, rules)
+    return plan
+
+
+async def _search_note_store(client: Any, store: str, path: str, base: int, rules: List[Dict[str, Any]],
+                             page: int, size: int, sort: str) -> Dict[str, Any]:
+    if not rules:
+        rules = [_NOTE_MATCH_ALL]  # every note search rejects an empty rule list
+    response = await client.post(path, params={"page": page + base, "size": size, "sort": sort},
+                                 json={"jsonRule": {"condition": "AND", "valid": True, "rules": rules}})
+    if response.status_code == 404:
+        raise _NotesUnavailable(f"{store} note search is not available in this Kylas environment yet.")
+    result = await handle_api_response(response, f"Search {store} notes")
+    result = result if isinstance(result, dict) else {}
+    id_names = ((result.get("metaData") or {}).get("idNameStore") or {}).get("createdBy") or {}
+    notes = [_normalize_note(n, id_names) for n in (result.get("content") or []) if isinstance(n, dict)]
+    total_pages = result.get("totalPages") or 0
+    return {"total": result.get("totalElements", len(notes)), "hasMore": page + 1 < total_pages, "notes": notes}
+
+
+async def search_notes_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Search ONE note type per call (one backend endpoint; "all" is never fanned out here).
+      written_on: the note type - lead, deal, contact, company, task, meeting or call_log.
+        Defaults to entity_type. Several types = several calls, made by the client.
+      entity_type + entity_id: the record. With written_on = entity_type: the record's own
+        notes (one id or a list). With ONE lead/deal/contact/company id and written_on
+        task/meeting/call_log: the notes on that record's linked tasks/meetings/calls.
+      created_by, created_from/created_to or date_range, filters: author and date rules.
+      time_zone, sort (desc|asc), page (0-based), size (1..100, default 10).
+    Neither entity_type nor written_on -> {needs_scope}: nothing is called, the client asks.
+    """
+    entity_type, entity_id = payload.get("entity_type"), payload.get("entity_id")
+    ids: Optional[List[int]] = None
+    if entity_type not in (None, ""):
+        entity_type = _note_kind(entity_type, _NOTE_TYPES, "entity_type")
+        if entity_id not in (None, "", []):
+            ids = _note_ids(entity_id, "entity_id")
+    elif entity_id not in (None, "", []):
+        raise ValueError("entity_id needs entity_type.")
+    else:
+        entity_type = None
+
+    raw_on = payload.get("written_on")
+    if isinstance(raw_on, list) and len(raw_on) == 1:
+        raw_on = raw_on[0]
+    if isinstance(raw_on, list) or (isinstance(raw_on, str) and ("," in raw_on or raw_on.strip().lower() == "all")):
+        raise ValueError("One note type per call. For several types (or all), call note.search once per type: "
+                         + ", ".join(_NOTE_TYPES) + ".")
+    store = _note_kind(raw_on, _NOTE_TYPES, "written_on") if raw_on not in (None, "") else entity_type
+    if store and entity_type and store != entity_type:
+        if entity_type not in _NOTE_PARENT_TYPES or store not in ("task", "meeting", "call_log"):
+            raise ValueError(f"written_on {store} does not apply to entity_type {entity_type}. Linked notes: "
+                             f"lead/deal/contact/company + ONE id with written_on task, meeting or call_log.")
+        if not ids or len(ids) != 1:
+            raise ValueError(f"Linked {store} notes need ONE {entity_type} id (entity_id).")
+
+    time_zone = payload.get("time_zone") or DEFAULT_TIMEZONE
+    rules = _note_rules(payload, time_zone)
+    page = int(payload.get("page") or 0)
+    size = int(payload.get("size") or _NOTE_DEFAULT_SIZE)
+    if page < 0:
+        raise ValueError("page is 0-based and cannot be negative.")
+    if not 1 <= size <= _NOTE_MAX_SIZE:
+        raise ValueError(f"size must be between 1 and {_NOTE_MAX_SIZE}.")
+    direction = str(payload.get("sort") or "desc").strip().lower()
+    if direction not in ("desc", "asc"):
+        raise ValueError("sort is 'desc' (newest first) or 'asc'.")
+    if rules and store == entity_type and entity_type in ("task", "meeting", "call_log") and ids:
+        raise ValueError(f"Author/date filters can't be combined with a {entity_type} id (Kylas rejects them). "
+                         f"Drop created_by/dates/filters: one {entity_type.replace('_', ' ')}'s notes are few.")
+    if store and store not in _NOTE_PARENT_TYPES and any(r["field"] == "ownerId" for r in rules):
+        raise ValueError(f"owner (ownerId) can only filter lead, deal, contact and company notes, not {store} "
+                         f"notes; use created_by (the author) there.")
+    if store is None:  # valid, but nothing says which notes: no call on a guess, the client asks the user
+        return {"needs_scope": True,
+                "ask_user": "Which notes: on leads, deals, contacts, companies, tasks, meetings or call logs?",
+                "options": list(_NOTE_TYPES),
+                "then": "call again with written_on: <type>. If the user wants all, call once per type "
+                        "and say how many each returned."}
+
+    path, base, record_rules = _note_plan(entity_type, ids, [store])[store]
+    logger.info("Note search: store=%s record=%s:%s rules=%s", store, entity_type, ids,
+                [f"{r['field']} {r['operator']}" for r in rules])
+    async with get_client() as client:
+        try:
+            found = await _search_note_store(client, store, path, base, record_rules + rules, page, size,
+                                             f"createdAt,{direction}")
+        except _NotesUnavailable as e:
+            raise ValueError(str(e))
+
+    result: Dict[str, Any] = {"type": store}
+    if entity_type:
+        result["entity"] = {"type": entity_type, "id": ids[0] if ids and len(ids) == 1 else ids}
+    if rules:
+        result["filters"] = [{k: r[k] for k in ("field", "operator", "value")} for r in rules]
+    result.update(page=page, total=found["total"], hasMore=found["hasMore"], notes=found["notes"])
+    if store == entity_type and entity_type in ("meeting", "call_log") and ids:
+        result["scope_note"] = (f"By {entity_type} id only notes added through the API are searchable; notes typed "
+                                f"in the {entity_type.replace('_', ' ')} screen are found via its lead/deal/contact/"
+                                f"company (written_on {entity_type}) or by author/date.")
+    return result
+
+
+NoteType = Literal["lead", "deal", "contact", "company", "task", "meeting", "call_log"]
+NoteDateRange = Union[
+    Literal["today", "yesterday", "tomorrow", "current_week", "last_week", "next_week", "current_month",
+            "last_month", "next_month", "current_quarter", "last_quarter", "next_quarter", "current_year",
+            "last_year", "next_year", "week_to_date", "month_to_date", "quarter_to_date", "year_to_date",
+            "last_seven_days", "last_fifteen_days", "last_thirty_days", "next_seven_days", "next_fifteen_days",
+            "next_thirty_days", "before_current_date_and_time", "after_current_date_and_time"],
+    Annotated[str, Field(pattern=r"^(last|next)_\d{1,3}_days$", description="N = 1..364")],
+]
+UserIds = Union[Annotated[int, Field(gt=0)], List[Annotated[int, Field(gt=0)]]]
+
+
+class NoteFilter(BaseModel):
+    """One rule. in/not_in take an array; is_null/is_not_null no value; between/not_between [from, to]."""
+    field: Literal["createdBy", "ownerId", "createdAt"]
+    operator: Literal["equal", "not_equal", "in", "not_in", "is_null", "is_not_null",  # createdBy, ownerId
+                      "greater", "greater_or_equal", "less", "less_or_equal", "between", "not_between",  # createdAt
+                      "last_n_days", "next_n_days"]  # createdAt, value = N; or any date_range name
+    value: Any = None
+
+
+@mcp.tool()
+async def search_notes(
+    written_on: Optional[NoteType] = None,
+    entity_type: Optional[NoteType] = None,
+    entity_id: Optional[UserIds] = None,
+    created_by: Optional[UserIds] = None,
+    owner: Optional[UserIds] = None,
+    created_from: Optional[str] = None,
+    created_to: Optional[str] = None,
+    date_range: Optional[NoteDateRange] = None,
+    filters: Optional[List[NoteFilter]] = None,
+    time_zone: Optional[str] = None,
+    sort: Literal["desc", "asc"] = "desc",
+    page: Annotated[int, Field(ge=0)] = 0,
+    size: Annotated[int, Field(ge=1, le=_NOTE_MAX_SIZE)] = _NOTE_DEFAULT_SIZE,
+) -> str:
+    """
+    Search ONE type of notes in Kylas, by record, author and date. For several types
+    (or "all"), call once per type. Without written_on/entity_type, ask the user which.
+
+    written_on: lead, deal, contact, company, task, meeting or call_log. Default: entity_type.
+    entity_type + entity_id: the record. With ONE lead/deal/contact/company id and
+      written_on task/meeting/call_log: notes on that record's linked tasks/meetings/calls.
+    created_by: author user ID or list of IDs.
+    owner: note owner user ID or list (lead/deal/contact/company notes only).
+    created_from / created_to: YYYY-MM-DD (whole day in time_zone) or ISO datetime.
+    date_range: instead of from/to - today, yesterday, current_week, last_week,
+      current_month, last_month, last_7_days, last_30_days, last_<N>_days, ...
+    filters: other rules, [{field: "createdBy"|"ownerId"|"createdAt", operator, value}].
+    time_zone: the user's IANA timezone, from get_current_user.
+    sort: "desc" (newest first) or "asc". page: 0-based. size: 1-100 (default 10).
+    """
+    try:
+        _reset_api_call_count()
+        return json.dumps(await search_notes_logic({
+            "entity_type": entity_type, "entity_id": entity_id, "written_on": written_on,
+            "created_by": created_by, "owner": owner, "created_from": created_from, "created_to": created_to,
+            "date_range": date_range, "time_zone": time_zone,
+            "filters": [f.model_dump() if isinstance(f, BaseModel) else f for f in filters or []],
+            "sort": sort, "page": page, "size": size,
+        }))
+    except ValueError as e:
+        return f"✗ {str(e)}"
+    except KylasAPIError as e:
+        return f"✗ Failed to search notes: {e.message}\n  Details: {e.response_body}"
+    except Exception as e:
+        logger.exception("search_notes")
         return f"✗ Unexpected error: {str(e)}"
 
 
