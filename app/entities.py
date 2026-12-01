@@ -4398,31 +4398,7 @@ async def add_note(entity_type: str, entity_id: int, note_text: str) -> str:
         return f"✗ Unexpected error: {str(e)}"
 
 
-# ---------------------------------------------------------------------------
-# NOTES: one generic search over every place Kylas stores notes (SD-32496)
-#
-# Contracts verified against the code of sd-productivity #616 (6c31d77), sd-call #467
-# (33151be) and sd-meetings #644 (8154bf8); they release together. EVERY endpoint
-# needs at least one rule (empty -> 400/422), so "no filter" sends createdAt is_not_null.
-# One note.search call = ONE endpoint below (no fan-out; "all" = the client calls per type).
-#   lead/deal/contact/company -> productivity POST /v1/notes/search/{entity}        page from 0
-#       entityId (in/equal) optional; createdBy, ownerId, createdAt
-#   task/meeting/call_log by id -> productivity POST /v1/notes/search/{entity}      page from 0
-#       entityId REQUIRED and the ONLY rule allowed (author/date rules -> 400 007041);
-#       meeting/call_log there only hold notes added via /v1/notes/relation
-#   task     -> productivity POST /v1/notes/tasks/related/search                   page from 0
-#   call_log -> sd-call     POST /v1/call-logs/notes/related/search                 page from 1
-#   meeting  -> sd-meetings POST /v1/meetings/notes/related/search                  page from 1
-#       entityType + entityId (equal) optional parent LEAD/DEAL/CONTACT/COMPANY, both or neither;
-#       createdBy, createdAt (NO ownerId); sort createdAt,desc|asc only; size 1..100
-# Rules we send (the subset every endpoint accepts), ANDed:
-#   createdBy / ownerId (long)  equal, not_equal, in, not_in, is_null, is_not_null
-#                               in/not_in MUST be a JSON array (all three reject a comma string now)
-#   createdAt (date)  greater, greater_or_equal, less, less_or_equal, between, not_between,
-#                     is_null, is_not_null - full ISO with offset (Ruby also takes equal; productivity doesn't)
-# Only productivity knows relative dates, so the server resolves them here (same
-# rules as productivity's RollingDateFilter) and every store gets absolute ranges.
-# ---------------------------------------------------------------------------
+# NOTES: note.search One call searches one note type.
 
 _NOTE_PARENT_TYPES = ("lead", "deal", "contact", "company")
 _NOTE_TYPES = _NOTE_PARENT_TYPES + ("task", "meeting", "call_log")
@@ -4432,9 +4408,11 @@ _NOTE_RELATED_PATHS = {"task": ("/v1/notes/tasks/related/search", 0),
 _NOTE_MAX_SIZE = 100
 _NOTE_DEFAULT_SIZE = 10
 _NOTE_MAX_TEXT = 2000
+# Only operators that every note endpoint accepts. ownerId works on lead/deal/contact/company notes only.
 _NOTE_USER_OPERATORS = ("equal", "not_equal", "in", "not_in", "is_null", "is_not_null")  # createdBy, ownerId
 _NOTE_CREATED_AT_OPERATORS = ("greater", "greater_or_equal", "less", "less_or_equal",
                               "between", "not_between", "is_null", "is_not_null")
+# Only productivity understands relative dates, so they are converted to absolute ranges here.
 _NOTE_RELATIVE_DATE_OPERATORS = (
     "today", "yesterday", "tomorrow", "last_seven_days", "last_fifteen_days", "last_thirty_days",
     "next_seven_days", "next_fifteen_days", "next_thirty_days", "current_week", "last_week", "next_week",
@@ -4443,6 +4421,7 @@ _NOTE_RELATIVE_DATE_OPERATORS = (
     "year_to_date", "before_current_date_and_time", "after_current_date_and_time", "last_n_days", "next_n_days",
 )
 _NOTE_NO_VALUE = ("is_null", "is_not_null")
+# Every note endpoint rejects an empty rule list, so "no filter" sends this.
 _NOTE_MATCH_ALL = {"id": "createdAt", "field": "createdAt", "type": "date", "operator": "is_not_null", "value": None}
 _NOTE_ALIASES = {"call": "call_log", "calls": "call_log", "call_logs": "call_log", "calllog": "call_log",
                  "meetings": "meeting", "tasks": "task", "leads": "lead", "contacts": "contact",
