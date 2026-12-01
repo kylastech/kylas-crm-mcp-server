@@ -4449,8 +4449,8 @@ _NOTE_ALIASES = {"call": "call_log", "calls": "call_log", "call_logs": "call_log
                  "deals": "deal", "companies": "company"}
 
 
-class _NotesUnavailable(Exception):
-    """This Kylas environment does not have that store's search route yet (404 on the route)."""
+class _NotesUnavailable(Exception):  # the store's search route 404s in this environment
+    pass
 
 
 def _note_kind(value: Any, allowed: Tuple[str, ...], name: str) -> str:
@@ -4462,7 +4462,6 @@ def _note_kind(value: Any, allowed: Tuple[str, ...], name: str) -> str:
 
 
 def _note_html_to_text(value: Any) -> str:
-    """Notes are stored as HTML (<div>..</div>); return readable plain text."""
     if not isinstance(value, str):
         return "" if value is None else str(value)
     text = re.sub(r"(?i)<br\s*/?>|</(div|p|li|h[1-6])>", "\n", value)
@@ -4473,7 +4472,6 @@ def _note_html_to_text(value: Any) -> str:
 
 
 def _normalize_note(note: Dict[str, Any], id_names: Dict[str, Any]) -> Dict[str, Any]:
-    """A note from any store, in one compact shape: {id, text, by:{id,name}, at, on}."""
     author = note.get("createdBy")
     if isinstance(author, dict):  # sd-call / sd-meetings embed the author
         by = {"id": author.get("id"), "name": author.get("name")}
@@ -4507,7 +4505,7 @@ def _note_iso(dt) -> str:
 
 
 def _note_utc(value: Any, time_zone: str, end: bool) -> str:
-    """A date ("2026-11-01": the whole day in time_zone) or ISO datetime -> UTC ISO."""
+    # A bare date covers the whole day in time_zone.
     from datetime import datetime, time as dtime
     tz = _note_zone(time_zone)
     text = str(value).strip()
@@ -4525,11 +4523,8 @@ def _note_utc(value: Any, time_zone: str, end: bool) -> str:
 
 
 def _note_relative(operator: str, days: Any, time_zone: str, now=None) -> Tuple[str, Any]:
-    """
-    A relative createdAt operator -> (absolute operator, value), the way
-    sd-productivity's RollingDateFilter resolves it (weeks start on Monday;
-    "last N days" ends yesterday, "next N days" starts tomorrow).
-    """
+    # Matches productivity's RollingDateFilter: weeks start on Monday,
+    # "last N days" ends yesterday, "next N days" starts tomorrow.
     import calendar
     from datetime import datetime, timedelta
     tz = _note_zone(time_zone)
@@ -4618,8 +4613,7 @@ def _note_ids(value: Any, name: str) -> List[int]:
 
 
 def _note_rules(payload: Dict[str, Any], time_zone: str) -> List[Dict[str, Any]]:
-    """createdBy/ownerId/createdAt rules from the shortcuts and "filters", relative dates resolved.
-    in/not_in always go out as a JSON array: every note search rejects any other shape."""
+    # in/not_in always go out as a JSON array: every note search rejects any other shape.
     rules: List[Dict[str, Any]] = []
 
     def user_rule(field: str, operator: str, value: Any) -> Dict[str, Any]:
@@ -4686,7 +4680,7 @@ def _note_rules(payload: Dict[str, Any], time_zone: str) -> List[Dict[str, Any]]
 
 def _note_plan(entity_type: Optional[str], ids: Optional[List[int]],
                written_on: List[str]) -> Dict[str, Tuple[str, int, List[Dict[str, Any]]]]:
-    """store -> (path, first page, record rules). The one place that knows the routing."""
+    # store -> (path, first page number, record rules)
     def rule(field: str, rtype: str, operator: str, value: Any) -> Dict[str, Any]:
         return {"id": field, "field": field, "type": rtype, "operator": operator, "value": value}
 
@@ -4723,17 +4717,6 @@ async def _search_note_store(client: Any, store: str, path: str, base: int, rule
 
 
 async def search_notes_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """
-    Search ONE note type per call (one backend endpoint; "all" is never fanned out here).
-      written_on: the note type - lead, deal, contact, company, task, meeting or call_log.
-        Defaults to entity_type. Several types = several calls, made by the client.
-      entity_type + entity_id: the record. With written_on = entity_type: the record's own
-        notes (one id or a list). With ONE lead/deal/contact/company id and written_on
-        task/meeting/call_log: the notes on that record's linked tasks/meetings/calls.
-      created_by, created_from/created_to or date_range, filters: author and date rules.
-      time_zone, sort (desc|asc), page (0-based), size (1..100, default 10).
-    Neither entity_type nor written_on -> {needs_scope}: nothing is called, the client asks.
-    """
     entity_type, entity_id = payload.get("entity_type"), payload.get("entity_id")
     ids: Optional[List[int]] = None
     if entity_type not in (None, ""):
@@ -4819,7 +4802,6 @@ UserIds = Union[Annotated[int, Field(gt=0)], List[Annotated[int, Field(gt=0)]]]
 
 
 class NoteFilter(BaseModel):
-    """One rule. in/not_in take an array; is_null/is_not_null no value; between/not_between [from, to]."""
     field: Literal["createdBy", "ownerId", "createdAt"]
     operator: Literal["equal", "not_equal", "in", "not_in", "is_null", "is_not_null",  # createdBy, ownerId
                       "greater", "greater_or_equal", "less", "less_or_equal", "between", "not_between",  # createdAt
@@ -4843,22 +4825,6 @@ async def search_notes(
     page: Annotated[int, Field(ge=0)] = 0,
     size: Annotated[int, Field(ge=1, le=_NOTE_MAX_SIZE)] = _NOTE_DEFAULT_SIZE,
 ) -> str:
-    """
-    Search ONE type of notes in Kylas, by record, author and date. For several types
-    (or "all"), call once per type. Without written_on/entity_type, ask the user which.
-
-    written_on: lead, deal, contact, company, task, meeting or call_log. Default: entity_type.
-    entity_type + entity_id: the record. With ONE lead/deal/contact/company id and
-      written_on task/meeting/call_log: notes on that record's linked tasks/meetings/calls.
-    created_by: author user ID or list of IDs.
-    owner: note owner user ID or list (lead/deal/contact/company notes only).
-    created_from / created_to: YYYY-MM-DD (whole day in time_zone) or ISO datetime.
-    date_range: instead of from/to - today, yesterday, current_week, last_week,
-      current_month, last_month, last_7_days, last_30_days, last_<N>_days, ...
-    filters: other rules, [{field: "createdBy"|"ownerId"|"createdAt", operator, value}].
-    time_zone: the user's IANA timezone, from get_current_user.
-    sort: "desc" (newest first) or "asc". page: 0-based. size: 1-100 (default 10).
-    """
     try:
         _reset_api_call_count()
         return json.dumps(await search_notes_logic({
