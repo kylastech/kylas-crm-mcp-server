@@ -81,6 +81,7 @@ from app.entities import (
     search_leads_logic,
     search_meetings_by_term_logic,
     search_meetings_logic,
+    search_notes_logic,
     search_quotations_by_term_logic,
     search_quotations_logic,
     search_tasks_by_term_logic,
@@ -1011,7 +1012,9 @@ async def build_payload(id: str, fields: Optional[List[str]] = None, entity: Opt
     # (get_lead/get_contact/search_entity/create_entity), never a
     # hand-authored one — see _real_get_schema/_real_search_schema/
     # _real_create_schema and the snapshot mechanism above.
-    if entry["intent"] == "get":
+    if id in _REGISTRY_ID_TO_META_TOOL:
+        schema = _real_get_schema(_REGISTRY_ID_TO_META_TOOL[id])
+    elif entry["intent"] == "get":
         original_get_tool = _REGISTRY_BUCKET_TO_GET_TOOL.get(entry["bucket"])
         schema = _real_get_schema(original_get_tool) if original_get_tool else (entry.get("schema") or {})
     elif entry["intent"] == "search":
@@ -1181,7 +1184,9 @@ async def execute_request(id: str, payload: Dict[str, Any]) -> str:
     payload = payload or {}
 
     try:
-        if intent == "get":
+        if id in _META_LOOKUP_ROUTERS:
+            result = await _META_LOOKUP_ROUTERS[id](payload)
+        elif intent == "get":
             # The id-field name genuinely differs per bucket (lead_id vs
             # contact_id) — derived from the same real snapshot build_payload
             # already uses for this bucket's schema, not a second hardcoded map.
@@ -1434,7 +1439,7 @@ for _name in (
     "parse_datetime_to_utc_iso_tool", "search_tasks_with_any_relation",
     "lookup_teams", "lookup_campaigns", "get_campaign_activities",
     "lookup_goals", "get_goal_details",
-    "add_note", "cancel_meeting", "delete_meeting",
+    "add_note", "search_notes", "cancel_meeting", "delete_meeting",
 ):
     _snapshot_original_tool_parameters(_name)
 
@@ -1462,6 +1467,7 @@ _REGISTRY_ID_TO_META_TOOL: Dict[str, str] = {
     "meeting.cancel": "cancel_meeting",
     "meeting.delete": "delete_meeting",
     "note.create": "add_note",
+    "note.search": "search_notes",
 }
 
 
@@ -1586,6 +1592,12 @@ async def _task_search_any_relation_router(payload: Dict[str, Any]) -> str:
     )
 
 
+async def _note_search_router(payload: Dict[str, Any]) -> Dict[str, Any]:
+    # Raises (ValueError/KylasAPIError) instead of returning error text, so a
+    # failure reaches the caller as {"ok": false, ...}.
+    return await search_notes_logic(payload)
+
+
 async def _cancel_meeting_router(payload: Dict[str, Any]) -> str:
     return await cancel_meeting(meeting_id=payload["meeting_id"])
 
@@ -1622,6 +1634,7 @@ _META_LOOKUP_ROUTERS: Dict[str, Any] = {
     "goal.details": _goal_details_router,
     "meeting.cancel": _cancel_meeting_router,
     "meeting.delete": _delete_meeting_router,
+    "note.search": _note_search_router,
 }
 
 

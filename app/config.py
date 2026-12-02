@@ -102,7 +102,8 @@ Registry (confirm with list_tool(bucket=...); not every bucket has every intent)
 - call_log: search, create, update, lookup (call_log.by_entity)
 - quotation: READ-ONLY — get, search, search_by_term, search_idle
 - report: create, preview (build_payload needs entity=...)
-- note: create (on lead, contact, deal, company, meeting, call_log, task)
+- note: create (on lead, contact, deal, company, meeting, call_log, task),
+  search (note.search: notes on any record type, by record, author, date)
 - _meta: user.lookup, product.lookup, pipeline.lookup, pipeline.details,
   datetime.parse_to_utc, team.lookup, campaign.lookup, campaign.activities,
   goal.lookup, goal.details
