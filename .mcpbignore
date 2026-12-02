@@ -17,6 +17,7 @@ docs
 .claude
 *.egg-info
 tests
+deploy
 PUBLISHING.md
 .github
 .DS_Store

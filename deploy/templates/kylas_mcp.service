@@ -1,0 +1,23 @@
+[Unit]
+Description=kylas_mcp (Kylas CRM MCP server, streamable HTTP)
+After=network.target
+
+[Service]
+Type=simple
+User={{APP_USER}}
+Group={{APP_USER}}
+WorkingDirectory={{APP_DIR}}/current
+# Transport, bind address and port are fixed here so .env can't expose the
+# server on 0.0.0.0. python-dotenv never overrides variables already set.
+Environment=PYTHONUNBUFFERED=1
+Environment=MCP_TRANSPORT=streamable-http
+Environment=MCP_HOST=127.0.0.1
+Environment=MCP_PORT={{MCP_PORT}}
+ExecStart={{APP_DIR}}/current/.venv/bin/python -u main.py
+Restart=always
+RestartSec=5
+MemoryLimit={{MEMORY_MAX_MB}}M
+MemoryMax={{MEMORY_MAX_MB}}M
+
+[Install]
+WantedBy=multi-user.target
