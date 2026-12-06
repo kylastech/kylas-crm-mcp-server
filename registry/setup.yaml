@@ -1,0 +1,42 @@
+# registry/setup.yaml
+#
+# Read-only reads of a tenant's setup (configuration, not records), used by
+# the onboarding agent to see what already exists before it suggests a step.
+#
+# Same split as _meta.yaml: this file holds what each operation is and how to
+# use it; the request schema is the hidden setup_* tool's own inputSchema in
+# app/setup.py (snapshotted by app/tools.py), and execute_request dispatches
+# each id to its router in _META_LOOKUP_ROUTERS.
+#
+# Unlike the _meta lookups, every setup.* router returns a compact JSON
+# object (not text), so a program can read execute_request's "data" directly.
+
+- id: setup.labels
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/entities/label
+  dynamic_fields: false
+  description: "This tenant's display names for each entity (e.g. lead shown as \"Student\"), as plain text."
+  usage_notes: >
+    Takes no payload. Returns {"<entity>": {"singular": ..., "plural": ...}}
+    keyed by the standard entity type in lower case (lead, deal, contact, ...).
+    Labels are plain text with any HTML removed. Use them only for wording
+    shown to the user; every id and payload still takes the standard type.
+  example: {}
+
+- id: setup.fields
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/entities/{entity}/fields
+  dynamic_fields: false
+  description: "Compact list of an entity's active fields (standard and custom) with picklist options."
+  usage_notes: >
+    entity: lead, deal, contact, company, task or product. Returns
+    {"entity", "count", "customCount", "fields": [{"name", "label", "type",
+    "standard", "required", "id"?, "options"?}]}. "id" is present on custom
+    fields only; "options" on picklist fields only, each {"id", "name",
+    "label"}. Use it to check whether a field already exists (by name or
+    label) before suggesting a new one.
+  example: {entity: "lead"}
