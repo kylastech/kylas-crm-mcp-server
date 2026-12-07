@@ -1,7 +1,6 @@
 # registry/setup.yaml
 #
-# Read-only reads of a tenant's setup (configuration, not records), used by
-# the onboarding agent to see what already exists before it suggests a step.
+# Read-only reads of a tenant's setup (configuration, not records).
 #
 # Same split as _meta.yaml: this file holds what each operation is and how to
 # use it; the request schema is the hidden setup_* tool's own inputSchema in
@@ -17,12 +16,12 @@
   method: GET
   path: /v1/entities/label
   dynamic_fields: false
-  description: "This tenant's display names for each entity (e.g. lead shown as \"Student\"), as plain text."
+  description: "This tenant's display names for each entity (e.g. lead shown as \"Student\")."
   usage_notes: >
     Takes no payload. Returns {"<entity>": {"singular": ..., "plural": ...}}
     keyed by the standard entity type in lower case (lead, deal, contact, ...).
-    Labels are plain text with any HTML removed. Use them only for wording
-    shown to the user; every id and payload still takes the standard type.
+    Use them only for wording shown to the user; every id and payload still
+    takes the standard type.
   example: {}
 
 - id: setup.fields

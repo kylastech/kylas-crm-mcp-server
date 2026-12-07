@@ -1,4 +1,4 @@
-"""setup.* registry ids: compact JSON reads of a tenant's setup for onboarding."""
+"""setup.* registry ids: compact JSON reads of a tenant's setup."""
 
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -24,16 +24,10 @@ def _client_returning(data):
     )
 
 
-def test_plain_text_strips_markup_and_entities():
-    assert setup.plain_text("<h1>Studentss</h1>bb") == "Studentss bb"
-    assert setup.plain_text("Fees &amp; Dues") == "Fees & Dues"
-    assert setup.plain_text(None) == ""
-
-
 @pytest.mark.asyncio
-async def test_labels_are_plain_text_keyed_by_lower_case_entity():
+async def test_labels_are_keyed_by_lower_case_entity():
     get_client, handle, _ = _client_returning({
-        "LEAD": {"displayName": "Prospect", "displayNamePlural": "<h1>Students</h1>"},
+        "LEAD": {"displayName": "Prospect", "displayNamePlural": "Prospects"},
         "DEAL": {"displayName": "", "displayNamePlural": None},
     })
     with get_client, handle:
@@ -41,7 +35,7 @@ async def test_labels_are_plain_text_keyed_by_lower_case_entity():
 
     assert result["ok"] is True
     assert result["data"] == {
-        "lead": {"singular": "Prospect", "plural": "Students"},
+        "lead": {"singular": "Prospect", "plural": "Prospects"},
         "deal": {"singular": "Deal", "plural": "Deal"},
     }
 
@@ -60,7 +54,7 @@ async def test_labels_failure_is_an_error_not_empty_labels():
 LEAD_FIELDS = [
     {"id": 1, "name": "firstName", "displayName": "First Name", "type": "TEXT_FIELD",
      "standard": True, "required": True},
-    {"id": 77, "name": "cfCourse", "displayName": "<b>Course</b>", "type": "PICK_LIST",
+    {"id": 77, "name": "cfCourse", "displayName": "Course", "type": "PICK_LIST",
      "standard": False, "picklist": {"values": [
          {"id": 5, "name": "MBA", "displayName": "MBA"},
          {"id": 6, "name": "OLD", "displayName": "Old", "disabled": True},

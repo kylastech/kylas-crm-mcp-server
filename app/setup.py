@@ -1,4 +1,4 @@
-"""Read-only reads of a tenant's setup, for the onboarding agent.
+"""Read-only reads of a tenant's setup (configuration, not records).
 
 Every *_logic function here returns a compact dict (never formatted text):
 execute_request puts it as-is under "data", so a program can read it without
@@ -10,9 +10,7 @@ hides them); they exist so build_payload can reuse their inputSchema for the
 matching setup.* registry ids, the same way the _meta lookups work.
 """
 
-import html
 import json
-import re
 from typing import Any, Dict, List
 
 from app.client import get_client, handle_api_response
@@ -24,19 +22,6 @@ from app.entities import (
     _fetch_task_fields,
 )
 from app.server import mcp
-
-_TAG = re.compile(r"<[^>]*>")
-_SPACES = re.compile(r"\s+")
-
-
-def plain_text(value: Any) -> str:
-    """A tenant-entered label as plain text: tags removed, entities decoded,
-    whitespace collapsed. Labels can hold HTML (e.g. "<h1>Students</h1>"), and
-    they end up in prompts and UI copy, where markup must never pass through."""
-    if value is None:
-        return ""
-    text = _TAG.sub(" ", str(value))
-    return _SPACES.sub(" ", html.unescape(text)).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -57,8 +42,8 @@ async def setup_labels_logic() -> Dict[str, Dict[str, str]]:
         if not isinstance(names, dict):
             continue
         labels[str(entity).lower()] = {
-            "singular": plain_text(names.get("displayName")) or str(entity).title(),
-            "plural": plain_text(names.get("displayNamePlural")) or str(entity).title(),
+            "singular": names.get("displayName") or str(entity).title(),
+            "plural": names.get("displayNamePlural") or str(entity).title(),
         }
     return labels
 
@@ -102,7 +87,7 @@ def compact_field(field: Dict[str, Any]) -> Dict[str, Any]:
     standard = bool(field.get("standard", False))
     out: Dict[str, Any] = {
         "name": field.get("name", ""),
-        "label": plain_text(field.get("displayName") or field.get("label") or field.get("name")),
+        "label": field.get("displayName") or field.get("label") or field.get("name"),
         "type": field.get("type", "UNKNOWN"),
         "standard": standard,
         "required": bool(field.get("required", False)),
@@ -111,7 +96,7 @@ def compact_field(field: Dict[str, Any]) -> Dict[str, Any]:
         out["id"] = field["id"]
     if out["type"] in _PICKLIST_TYPES:
         out["options"] = [
-            {"id": v.get("id"), "name": v.get("name"), "label": plain_text(v.get("displayName") or v.get("name"))}
+            {"id": v.get("id"), "name": v.get("name"), "label": v.get("displayName") or v.get("name")}
             for v in _picklist_values(field)
             if not v.get("disabled", False)
         ]
@@ -138,7 +123,7 @@ async def setup_fields_logic(entity: str) -> Dict[str, Any]:
 
 @mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 async def setup_labels() -> str:
-    """This tenant's display names per entity, as plain text."""
+    """This tenant's display names per entity."""
     return json.dumps(await setup_labels_logic())
 
 
