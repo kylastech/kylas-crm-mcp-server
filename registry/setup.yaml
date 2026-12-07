@@ -10,20 +10,6 @@
 # Unlike the _meta lookups, every setup.* router returns a compact JSON
 # object (not text), so a program can read execute_request's "data" directly.
 
-- id: setup.labels
-  bucket: setup
-  intent: lookup
-  method: GET
-  path: /v1/entities/label
-  dynamic_fields: false
-  description: "This tenant's display names for each entity (e.g. lead shown as \"Student\")."
-  usage_notes: >
-    Takes no payload. Returns {"<entity>": {"singular": ..., "plural": ...}}
-    keyed by the standard entity type in lower case (lead, deal, contact, ...).
-    Use them only for wording shown to the user; every id and payload still
-    takes the standard type.
-  example: {}
-
 - id: setup.fields
   bucket: setup
   intent: lookup

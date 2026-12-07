@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from app import setup, tools
-from app.client import KylasAPIError
 from app.tools import build_payload, execute_request, list_tool
 
 
@@ -22,33 +21,6 @@ def _client_returning(data):
         patch("app.setup.handle_api_response", new=AsyncMock(return_value=data)),
         client,
     )
-
-
-@pytest.mark.asyncio
-async def test_labels_are_keyed_by_lower_case_entity():
-    get_client, handle, _ = _client_returning({
-        "LEAD": {"displayName": "Prospect", "displayNamePlural": "Prospects"},
-        "DEAL": {"displayName": "", "displayNamePlural": None},
-    })
-    with get_client, handle:
-        result = json.loads(await execute_request("setup.labels", {}))
-
-    assert result["ok"] is True
-    assert result["data"] == {
-        "lead": {"singular": "Prospect", "plural": "Prospects"},
-        "deal": {"singular": "Deal", "plural": "Deal"},
-    }
-
-
-@pytest.mark.asyncio
-async def test_labels_failure_is_an_error_not_empty_labels():
-    get_client, _, _ = _client_returning(None)
-    refused = AsyncMock(side_effect=KylasAPIError("Fetch entity labels failed: 401", 401, ""))
-    with get_client, patch("app.setup.handle_api_response", new=refused):
-        result = json.loads(await execute_request("setup.labels", {}))
-
-    assert result["ok"] is False
-    assert result["error"]["code"] == "401"
 
 
 LEAD_FIELDS = [
@@ -116,7 +88,7 @@ async def test_fields_without_a_supported_entity_is_a_bad_payload(payload):
 def test_setup_ids_are_listed_and_read_only():
     listed = {r["id"] for r in json.loads(list_tool(bucket="setup"))["results"]}
 
-    assert listed == {"setup.labels", "setup.fields"}
+    assert listed == {"setup.fields"}
     assert all(tools._REGISTRY[i]["intent"] in tools._READ_ONLY_INTENTS for i in listed)
 
 
@@ -131,4 +103,4 @@ async def test_build_payload_shows_the_hidden_tools_schema():
 def test_setup_tools_are_not_advertised():
     advertised = {tools._plain_component_name(k) for k in tools.mcp.local_provider._components}
 
-    assert "setup_fields" not in advertised and "setup_labels" not in advertised
+    assert "setup_fields" not in advertised

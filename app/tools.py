@@ -15,7 +15,7 @@ from app.server import mcp
 from app.client import KylasAPIError, _reset_api_call_count
 from app.helpers import OPERATOR_MAPPING, _build_search_json_rule, compact_text
 from app.reports import REPORT_PREVIEW_SCHEMA, create_report_logic, preview_report_logic
-from app.setup import setup_fields_logic, setup_labels_logic
+from app.setup import setup_fields_logic
 from app.entities import (
     _build_call_log_search_json_rule,
     _build_company_search_json_rule,
@@ -1436,7 +1436,7 @@ for _name in (
     "parse_datetime_to_utc_iso_tool", "search_tasks_with_any_relation",
     "lookup_teams", "lookup_campaigns", "get_campaign_activities",
     "lookup_goals", "get_goal_details",
-    "setup_labels", "setup_fields",
+    "setup_fields",
     "add_note", "cancel_meeting", "delete_meeting",
 ):
     _snapshot_original_tool_parameters(_name)
@@ -1465,7 +1465,6 @@ _REGISTRY_ID_TO_META_TOOL: Dict[str, str] = {
     "meeting.cancel": "cancel_meeting",
     "meeting.delete": "delete_meeting",
     "note.create": "add_note",
-    "setup.labels": "setup_labels",
     "setup.fields": "setup_fields",
 }
 
@@ -1628,7 +1627,6 @@ _META_LOOKUP_ROUTERS: Dict[str, Any] = {
     "meeting.cancel": _cancel_meeting_router,
     "meeting.delete": _delete_meeting_router,
     # setup.* routers return a dict, so execute_request's "data" is JSON, not text.
-    "setup.labels": lambda payload: setup_labels_logic(),
     "setup.fields": lambda payload: setup_fields_logic(payload["entity"]),
 }
 

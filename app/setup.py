@@ -25,30 +25,6 @@ from app.server import mcp
 
 
 # ---------------------------------------------------------------------------
-# setup.labels
-# ---------------------------------------------------------------------------
-
-async def setup_labels_logic() -> Dict[str, Dict[str, str]]:
-    """{"lead": {"singular": "Student", "plural": "Students"}, ...}.
-
-    Calls the API itself instead of helpers._fetch_entity_labels, which
-    returns {} on any failure: here a failure has to reach the caller as an
-    error, not as "this tenant renamed nothing"."""
-    async with get_client() as client:
-        response = await client.get("/v1/entities/label")
-        data = await handle_api_response(response, "Fetch entity labels")
-    labels: Dict[str, Dict[str, str]] = {}
-    for entity, names in (data or {}).items():
-        if not isinstance(names, dict):
-            continue
-        labels[str(entity).lower()] = {
-            "singular": names.get("displayName") or str(entity).title(),
-            "plural": names.get("displayNamePlural") or str(entity).title(),
-        }
-    return labels
-
-
-# ---------------------------------------------------------------------------
 # setup.fields
 # ---------------------------------------------------------------------------
 
@@ -120,12 +96,6 @@ async def setup_fields_logic(entity: str) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Hidden tools: input schemas for build_payload (see module docstring)
 # ---------------------------------------------------------------------------
-
-@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
-async def setup_labels() -> str:
-    """This tenant's display names per entity."""
-    return json.dumps(await setup_labels_logic())
-
 
 @mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 async def setup_fields(entity: str) -> str:
