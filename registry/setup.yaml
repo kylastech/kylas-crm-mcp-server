@@ -25,3 +25,59 @@
     "label"}. Use it to check whether a field already exists (by name or
     label) before suggesting a new one.
   example: {entity: "lead"}
+
+- id: setup.usage
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/tenants/usage
+  dynamic_fields: false
+  description: "Plan usage: used, total and remaining for each plan limit, and custom fields used per entity."
+  usage_notes: >
+    Takes no payload. Returns {"planName", "limits": {"<limit>": {"used",
+    "total", "remaining"}}, "customFieldsByEntity": {"<entity>": count}}.
+    Limit keys are the plan's own (users, customFields, workflows, layouts,
+    scoringRules, ...). Read it fresh: counts change as the tenant adds
+    things.
+  example: {}
+
+- id: setup.profiles
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/profiles
+  dynamic_fields: false
+  description: "Every profile's id and name, whether it is a system default, and how many active users it has."
+  usage_notes: >
+    Takes no payload. Returns {"count", "total", "truncated", "profiles":
+    [{"id", "name", "systemDefault", "activeUsers"}]}. Use a profile's id
+    with setup.profile_details to see its permissions.
+  example: {}
+
+- id: setup.profile_details
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/profiles/{id}/permissions
+  dynamic_fields: false
+  description: "One profile's permissions, each with the actions it allows."
+  usage_notes: >
+    profile_id: the profile's id, from setup.profiles. Returns {"id",
+    "name", "systemCreated", "permissions": [{"name", "label", "actions":
+    [...]}]}. "actions" lists only the allowed ones (read, write, update,
+    delete, readAll, updateAll, deleteAll, reassign, ...).
+  example: {profile_id: 1}
+
+- id: setup.reports
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/reports/search
+  dynamic_fields: false
+  description: "Every report's id and name, the entity it reports on, and whether it is a system default."
+  usage_notes: >
+    Takes no payload. Returns {"count", "total", "truncated", "reports":
+    [{"id", "name", "entity", "category", "chartType", "systemDefault"}]}.
+    systemDefault is true for the reports Kylas creates for a new tenant.
+    Lists at most 200; "truncated" is true when there are more.
+  example: {}

@@ -11,7 +11,7 @@ matching setup.* registry ids, the same way the _meta lookups work.
 """
 
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from app.client import get_client, handle_api_response
 from app.entities import (
@@ -94,6 +94,123 @@ async def setup_fields_logic(entity: str) -> Dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Paging helper for Kylas list endpoints
+# ---------------------------------------------------------------------------
+
+_LOOKUP_PAGE_SIZE = 50       # the most a Kylas list returns per page
+_LOOKUP_MAX_ITEMS = 200      # stop paging here; "truncated" tells the caller
+
+
+async def _page_all(path: str, label: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Every raw item of a paged Kylas list (Spring Page or plain array), as
+    {"total", "truncated", "items"}, paging up to _LOOKUP_MAX_ITEMS."""
+    items: List[Dict[str, Any]] = []
+    total = 0
+    page = 0
+    async with get_client() as client:
+        while True:
+            response = await client.get(path, params={
+                **(params or {}), "page": page, "size": _LOOKUP_PAGE_SIZE})
+            data = await handle_api_response(response, label)
+            if isinstance(data, list):
+                chunk, total, pages = data, len(data), 1
+            else:
+                data = data or {}
+                chunk = data.get("content", data.get("data", [])) or []
+                total = data.get("totalElements", data.get("total", len(items) + len(chunk)))
+                pages = data.get("totalPages", 1)
+            items.extend(i for i in chunk if isinstance(i, dict))
+            if page >= pages - 1 or len(chunk) < _LOOKUP_PAGE_SIZE or len(items) >= _LOOKUP_MAX_ITEMS:
+                break
+            page += 1
+    items = items[:_LOOKUP_MAX_ITEMS]
+    return {"total": total, "truncated": total > len(items), "items": items}
+
+
+# ---------------------------------------------------------------------------
+# setup.usage
+# ---------------------------------------------------------------------------
+
+async def setup_usage_logic() -> Dict[str, Any]:
+    """Plan usage (IAM GET /v1/tenants/usage): every {used, total} limit the plan
+    reports, with what is left, plus custom fields used per entity."""
+    async with get_client() as client:
+        response = await client.get("/v1/tenants/usage")
+        data = await handle_api_response(response, "Fetch plan usage") or {}
+    limits: Dict[str, Dict[str, Any]] = {}
+    for key, value in data.items():
+        if isinstance(value, dict) and "used" in value and "total" in value:
+            used, total = value.get("used"), value.get("total")
+            remaining = max(total - used, 0) if isinstance(used, (int, float)) and isinstance(total, (int, float)) else None
+            limits[key] = {"used": used, "total": total, "remaining": remaining}
+    custom_fields_by_entity = {
+        str(c.get("entity")).lower(): c.get("count")
+        for c in data.get("customFieldCounts") or [] if isinstance(c, dict) and c.get("entity")
+    }
+    plan = data.get("plan") if isinstance(data.get("plan"), dict) else {}
+    return {
+        "planName": data.get("planName") or plan.get("name"),
+        "limits": limits,
+        "customFieldsByEntity": custom_fields_by_entity,
+    }
+
+
+# ---------------------------------------------------------------------------
+# setup.profiles, setup.profile_details
+# ---------------------------------------------------------------------------
+
+async def setup_profiles_logic() -> Dict[str, Any]:
+    found = await _page_all("/v1/profiles", "Profile list")
+    profiles = [{"id": p.get("id"), "name": p.get("name"), "systemDefault": bool(p.get("systemDefault", False)),
+                 "activeUsers": p.get("activeUsers")} for p in found["items"]]
+    return {"count": len(profiles), "total": found["total"], "truncated": found["truncated"], "profiles": profiles}
+
+
+async def setup_profile_details_logic(profile_id: Any) -> Dict[str, Any]:
+    """One profile's permission set (IAM GET /v1/profiles/{id}/permissions); each
+    permission lists only the actions it allows."""
+    profile_id = int(profile_id)
+    async with get_client() as client:
+        response = await client.get(f"/v1/profiles/{profile_id}/permissions")
+        data = await handle_api_response(response, "Fetch profile permissions") or {}
+    permissions = []
+    for p in data.get("permission") or []:
+        if not isinstance(p, dict):
+            continue
+        actions = p.get("actions") or p.get("action") or {}
+        permissions.append({
+            "name": p.get("name"),
+            "label": p.get("displayName") or p.get("name"),
+            "actions": [a for a, allowed in actions.items() if allowed is True],
+        })
+    return {
+        "id": data.get("id", profile_id),
+        "name": data.get("name"),
+        "systemCreated": bool(data.get("systemCreated", data.get("isSystemCreated", False))),
+        "permissions": permissions,
+    }
+
+
+# ---------------------------------------------------------------------------
+# setup.reports
+# ---------------------------------------------------------------------------
+
+async def setup_reports_logic() -> Dict[str, Any]:
+    """Every report (sd-report GET /v1/reports/search); systemDefault marks the
+    reports Kylas creates for a new tenant."""
+    found = await _page_all("/v1/reports/search", "Report list")
+    reports = [{
+        "id": r.get("id"),
+        "name": r.get("name"),
+        "entity": str(r.get("reportType") or "").lower() or None,
+        "category": r.get("category"),
+        "chartType": r.get("chartType"),
+        "systemDefault": bool(r.get("systemDefault", False)),
+    } for r in found["items"]]
+    return {"count": len(reports), "total": found["total"], "truncated": found["truncated"], "reports": reports}
+
+
+# ---------------------------------------------------------------------------
 # Hidden tools: input schemas for build_payload (see module docstring)
 # ---------------------------------------------------------------------------
 
@@ -104,3 +221,30 @@ async def setup_fields(entity: str) -> str:
     entity: lead, deal, contact, company, task or product.
     """
     return json.dumps(await setup_fields_logic(entity))
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def setup_usage() -> str:
+    """Plan usage: used, total and remaining per limit, and custom fields per entity."""
+    return json.dumps(await setup_usage_logic())
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def setup_profiles() -> str:
+    """Every profile's id, name, systemDefault flag and active user count."""
+    return json.dumps(await setup_profiles_logic())
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def setup_profile_details(profile_id: int) -> str:
+    """
+    One profile's permissions, each with the actions it allows.
+    profile_id: the profile's id (from setup.profiles).
+    """
+    return json.dumps(await setup_profile_details_logic(profile_id))
+
+
+@mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+async def setup_reports() -> str:
+    """Every report's id, name, entity, category, chart type and systemDefault flag."""
+    return json.dumps(await setup_reports_logic())
