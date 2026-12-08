@@ -81,3 +81,52 @@
     systemDefault is true for the reports Kylas creates for a new tenant.
     Lists at most 200; "truncated" is true when there are more.
   example: {}
+
+- id: setup.marketplace_apps
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/marketplace/public/apps/lookup
+  dynamic_fields: false
+  description: "Marketplace apps whose name contains the query, with their ids."
+  usage_notes: >
+    query: part of the app's name, e.g. "WhatsApp". Returns {"query",
+    "count", "apps": [{"id", "name"}]}. App ids differ per environment:
+    always look an app up by name instead of reusing a stored id.
+  example: {query: "WhatsApp"}
+
+- id: setup.installed_apps
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/marketplace/installed-apps
+  dynamic_fields: false
+  description: "Marketplace apps the current user has installed, and whether each is enabled."
+  usage_notes: >
+    Takes no payload. Returns {"count", "total", "truncated", "apps":
+    [{"appId", "name", "enabled"}]}. Installs are per user. appId matches
+    the "id" from setup.marketplace_apps.
+  example: {}
+
+- id: setup.snapshot
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: (several setup.* reads)
+  dynamic_fields: false
+  description: "Several setup.* reads in one call, run in parallel; each section fails on its own."
+  usage_notes: >
+    sections: a list of section names. Without an argument: usage,
+    products, teams, users, profiles, reports, installed_apps. With one,
+    written "<name>:<argument>": fields:<entity>, pipelines:<lead|deal>,
+    pipeline_details:<pipeline id>, profile_details:<profile id>.
+    products, teams, users, pipelines and pipeline_details hold the text of
+    the existing product.lookup, team.lookup, user.lookup, pipeline.lookup
+    and pipeline.details ids; every other section holds a JSON object.
+    Returns {"<section>": <that read's data>}
+    keyed exactly as asked; a section that fails, or an unknown section,
+    holds {"error": {"code", "message"}} instead and the others still
+    return. At most 4 sections read at once, and a section Kylas rate
+    limits (429) is retried once after a second. Ask only for the sections
+    you need.
+  example: {sections: ["usage", "fields:lead", "pipelines:lead", "teams"]}

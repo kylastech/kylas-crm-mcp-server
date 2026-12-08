@@ -1,11 +1,13 @@
 """setup.* registry ids: compact JSON reads of a tenant's setup."""
 
+import asyncio
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app import setup, tools
+from app.client import KylasAPIError
 from app.tools import build_payload, execute_request, list_tool
 
 
@@ -88,7 +90,8 @@ async def test_fields_without_a_supported_entity_is_a_bad_payload(payload):
 def test_setup_ids_are_listed_and_read_only():
     listed = {r["id"] for r in json.loads(list_tool(bucket="setup"))["results"]}
 
-    assert listed == {"setup.fields", "setup.usage", "setup.profiles", "setup.profile_details", "setup.reports"}
+    assert listed == {"setup.fields", "setup.usage", "setup.profiles", "setup.profile_details", "setup.reports",
+                      "setup.marketplace_apps", "setup.installed_apps", "setup.snapshot"}
     assert all(tools._REGISTRY[i]["intent"] in tools._READ_ONLY_INTENTS for i in listed)
 
 
@@ -223,3 +226,152 @@ async def test_reports_keep_the_system_default_flag():
         {"id": 6, "name": "Leads by Course", "entity": "lead", "category": None,
          "chartType": None, "systemDefault": False},
     ]
+
+
+@pytest.mark.asyncio
+async def test_marketplace_apps_are_looked_up_by_name():
+    get_client, handle, client = _client_returning([{"id": "a-1", "name": "Kylas WhatsApp Business"}])
+    with get_client, handle:
+        result = json.loads(await execute_request("setup.marketplace_apps", {"query": " WhatsApp "}))
+
+    assert client.get.await_args.args[0] == "/v1/marketplace/public/apps/lookup"
+    assert client.get.await_args.kwargs["params"] == {"q": "name:WhatsApp"}
+    assert result["data"] == {"query": "WhatsApp", "count": 1,
+                              "apps": [{"id": "a-1", "name": "Kylas WhatsApp Business"}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{}, {"query": "  "}])
+async def test_marketplace_apps_without_a_query_is_a_bad_payload(payload):
+    result = json.loads(await execute_request("setup.marketplace_apps", payload))
+
+    assert result["ok"] is False and result["error"]["code"] == "BAD_PAYLOAD"
+
+
+@pytest.mark.asyncio
+async def test_installed_apps_keep_app_id_and_enabled():
+    get_client, handle, client = _client_returning_pages({"content": [
+        {"id": 7, "appId": "a-1", "name": "Kylas WhatsApp Business", "enabled": True, "clientId": "x"},
+        {"id": 8, "appId": "a-2", "name": "IndiaMART", "enabled": False},
+    ], "totalElements": 2, "totalPages": 1})
+    with get_client, handle:
+        result = json.loads(await execute_request("setup.installed_apps", {}))
+
+    assert client.get.await_args.args[0] == "/v1/marketplace/installed-apps"
+    assert result["data"]["apps"] == [
+        {"appId": "a-1", "name": "Kylas WhatsApp Business", "enabled": True},
+        {"appId": "a-2", "name": "IndiaMART", "enabled": False},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_snapshot_returns_each_section_as_asked():
+    fields = AsyncMock(return_value={"entity": "lead"})
+    with patch.dict(setup._SNAPSHOT_SECTIONS, {"usage": AsyncMock(return_value={"planName": "elevate"}),
+                                               "teams": AsyncMock(return_value={"count": 0})}), \
+         patch.dict(setup._SNAPSHOT_SECTIONS_WITH_ARG, {"fields": fields}):
+        result = json.loads(await execute_request(
+            "setup.snapshot", {"sections": ["usage", "fields:lead", "teams", "usage"]}))
+
+    assert result["ok"] is True
+    assert result["data"] == {"usage": {"planName": "elevate"}, "fields:lead": {"entity": "lead"},
+                              "teams": {"count": 0}}
+    fields.assert_awaited_once_with("lead")
+
+
+@pytest.mark.asyncio
+async def test_a_failing_or_unknown_section_does_not_fail_the_others():
+    refused = AsyncMock(side_effect=KylasAPIError("Team lookup failed: 403", 403, ""))
+    with patch.dict(setup._SNAPSHOT_SECTIONS, {"usage": AsyncMock(return_value={"planName": "elevate"}),
+                                               "teams": refused}):
+        result = json.loads(await execute_request(
+            "setup.snapshot", {"sections": ["usage", "teams", "invoices", "fields"]}))
+
+    data = result["data"]
+    assert result["ok"] is True and data["usage"] == {"planName": "elevate"}
+    assert data["teams"] == {"error": {"code": "403", "message": "Team lookup failed: 403"}}
+    assert data["invoices"]["error"]["code"] == "BAD_SECTION"
+    assert data["fields"]["error"]["code"] == "BAD_SECTION"   # fields needs an entity
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{}, {"sections": []}, {"sections": "usage"}])
+async def test_snapshot_without_a_list_of_sections_is_a_bad_payload(payload):
+    result = json.loads(await execute_request("setup.snapshot", payload))
+
+    assert result["ok"] is False and result["error"]["code"] == "BAD_PAYLOAD"
+
+
+@pytest.mark.asyncio
+async def test_snapshot_reads_at_most_the_concurrency_limit_at_once(monkeypatch):
+    monkeypatch.setattr(setup, "_SNAPSHOT_CONCURRENCY", 2)
+    running, peak = 0, 0
+
+    async def slow_read(*_):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return {"ok": True}
+
+    names = ["usage", "products", "teams", "users", "profiles"]
+    with patch.dict(setup._SNAPSHOT_SECTIONS, {n: slow_read for n in names}):
+        data = await setup.setup_snapshot_logic(names)
+
+    assert peak == 2
+    assert data == {n: {"ok": True} for n in names}
+
+
+@pytest.mark.asyncio
+async def test_a_rate_limited_section_is_retried_once(monkeypatch):
+    monkeypatch.setattr(setup, "_RATE_LIMIT_WAIT_SECONDS", 0)
+    teams = AsyncMock(side_effect=[KylasAPIError("Rate limit hit (429). Wait 30 seconds", 429, ""), {"count": 1}])
+    with patch.dict(setup._SNAPSHOT_SECTIONS, {"teams": teams}):
+        data = await setup.setup_snapshot_logic(["teams"])
+
+    assert data == {"teams": {"count": 1}}
+    assert teams.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_section_still_rate_limited_after_the_retry_is_an_error(monkeypatch):
+    monkeypatch.setattr(setup, "_RATE_LIMIT_WAIT_SECONDS", 0)
+    limited = KylasAPIError("Rate limit hit (429). Wait 30 seconds", 429, "")
+    teams = AsyncMock(side_effect=[limited, limited])
+    with patch.dict(setup._SNAPSHOT_SECTIONS, {"teams": teams, "usage": AsyncMock(return_value={"planName": "x"})}):
+        data = await setup.setup_snapshot_logic(["teams", "usage"])
+
+    assert data["teams"] == {"error": {"code": "429", "message": "Rate limited by Kylas; try this section again later."}}
+    assert data["usage"] == {"planName": "x"}
+    assert teams.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_other_kylas_errors_are_not_retried(monkeypatch):
+    monkeypatch.setattr(setup, "_RATE_LIMIT_WAIT_SECONDS", 0)
+    teams = AsyncMock(side_effect=KylasAPIError("Team lookup failed: 500", 500, ""))
+    with patch.dict(setup._SNAPSHOT_SECTIONS, {"teams": teams}):
+        data = await setup.setup_snapshot_logic(["teams"])
+
+    assert data["teams"]["error"]["code"] == "500"
+    assert teams.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_lookup_sections_reuse_the_existing_lookups():
+    with patch("app.setup.lookup_products_logic", new=AsyncMock(return_value="products text")) as products, \
+         patch("app.setup.lookup_teams_logic", new=AsyncMock(return_value="teams text")) as teams, \
+         patch("app.setup.lookup_users_logic", new=AsyncMock(return_value="users text")) as users, \
+         patch("app.setup.lookup_pipelines_logic", new=AsyncMock(return_value="pipelines text")) as pipelines, \
+         patch("app.setup.get_pipeline_details_logic", new=AsyncMock(return_value="details text")) as details:
+        data = await setup.setup_snapshot_logic(
+            ["products", "teams", "users", "pipelines:deal", "pipeline_details:12"])
+
+    assert data == {"products": "products text", "teams": "teams text", "users": "users text",
+                    "pipelines:deal": "pipelines text", "pipeline_details:12": "details text"}
+    products.assert_awaited_once_with("name:")
+    teams.assert_awaited_once_with()
+    users.assert_awaited_once_with("name:", fetch_all_pages=True)
+    pipelines.assert_awaited_once_with(entity_type="DEAL")
+    details.assert_awaited_once_with("12")
