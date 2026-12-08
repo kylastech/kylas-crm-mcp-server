@@ -26,6 +26,7 @@ buckets:
   - quotation
   - report
   - note
+  - setup
   - _meta
 
 intents:
