@@ -17,9 +17,12 @@ from app.helpers import OPERATOR_MAPPING, _build_search_json_rule, compact_text
 from app.reports import REPORT_PREVIEW_SCHEMA, create_report_logic, preview_report_logic
 from app.setup import (
     setup_fields_logic,
+    setup_installed_apps_logic,
+    setup_marketplace_apps_logic,
     setup_profile_details_logic,
     setup_profiles_logic,
     setup_reports_logic,
+    setup_snapshot_logic,
     setup_usage_logic,
 )
 from app.entities import (
@@ -1444,6 +1447,7 @@ for _name in (
     "lookup_goals", "get_goal_details",
     "setup_fields",
     "setup_usage", "setup_profiles", "setup_profile_details", "setup_reports",
+    "setup_marketplace_apps", "setup_installed_apps", "setup_snapshot",
     "add_note", "cancel_meeting", "delete_meeting",
 ):
     _snapshot_original_tool_parameters(_name)
@@ -1477,6 +1481,9 @@ _REGISTRY_ID_TO_META_TOOL: Dict[str, str] = {
     "setup.profiles": "setup_profiles",
     "setup.profile_details": "setup_profile_details",
     "setup.reports": "setup_reports",
+    "setup.marketplace_apps": "setup_marketplace_apps",
+    "setup.installed_apps": "setup_installed_apps",
+    "setup.snapshot": "setup_snapshot",
 }
 
 
@@ -1643,6 +1650,9 @@ _META_LOOKUP_ROUTERS: Dict[str, Any] = {
     "setup.profiles": lambda payload: setup_profiles_logic(),
     "setup.profile_details": lambda payload: setup_profile_details_logic(payload["profile_id"]),
     "setup.reports": lambda payload: setup_reports_logic(),
+    "setup.marketplace_apps": lambda payload: setup_marketplace_apps_logic(payload["query"]),
+    "setup.installed_apps": lambda payload: setup_installed_apps_logic(),
+    "setup.snapshot": lambda payload: setup_snapshot_logic(payload["sections"]),
 }
 
 
