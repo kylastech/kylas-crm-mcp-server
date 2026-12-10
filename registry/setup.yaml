@@ -1,0 +1,132 @@
+# registry/setup.yaml
+#
+# Read-only reads of a tenant's setup (configuration, not records).
+#
+# Same split as _meta.yaml: this file holds what each operation is and how to
+# use it; the request schema is the hidden setup_* tool's own inputSchema in
+# app/setup.py (snapshotted by app/tools.py), and execute_request dispatches
+# each id to its router in _META_LOOKUP_ROUTERS.
+#
+# Unlike the _meta lookups, every setup.* router returns a compact JSON
+# object (not text), so a program can read execute_request's "data" directly.
+
+- id: setup.fields
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/entities/{entity}/fields
+  dynamic_fields: false
+  description: "Compact list of an entity's active fields (standard and custom) with picklist options."
+  usage_notes: >
+    entity: lead, deal, contact, company, task or product. Returns
+    {"entity", "count", "customCount", "fields": [{"name", "label", "type",
+    "standard", "required", "id"?, "options"?}]}. "id" is present on custom
+    fields only; "options" on picklist fields only, each {"id", "name",
+    "label"}. Use it to check whether a field already exists (by name or
+    label) before suggesting a new one.
+  example: {entity: "lead"}
+
+- id: setup.usage
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/tenants/usage
+  dynamic_fields: false
+  description: "Plan usage: used, total and remaining for each plan limit, and custom fields used per entity."
+  usage_notes: >
+    Takes no payload. Returns {"planName", "limits": {"<limit>": {"used",
+    "total", "remaining"}}, "customFieldsByEntity": {"<entity>": count}}.
+    Limit keys are the plan's own (users, customFields, workflows, layouts,
+    scoringRules, ...). Read it fresh: counts change as the tenant adds
+    things.
+  example: {}
+
+- id: setup.profiles
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/profiles
+  dynamic_fields: false
+  description: "Every profile's id and name, whether it is a system default, and how many active users it has."
+  usage_notes: >
+    Takes no payload. Returns {"count", "total", "truncated", "profiles":
+    [{"id", "name", "systemDefault", "activeUsers"}]}. Use a profile's id
+    with setup.profile_details to see its permissions.
+  example: {}
+
+- id: setup.profile_details
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/profiles/{id}/permissions
+  dynamic_fields: false
+  description: "One profile's permissions, each with the actions it allows."
+  usage_notes: >
+    profile_id: the profile's id, from setup.profiles. Returns {"id",
+    "name", "systemCreated", "permissions": [{"name", "label", "actions":
+    [...]}]}. "actions" lists only the allowed ones (read, write, update,
+    delete, readAll, updateAll, deleteAll, reassign, ...).
+  example: {profile_id: 1}
+
+- id: setup.reports
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/reports/search
+  dynamic_fields: false
+  description: "Every report's id and name, the entity it reports on, and whether it is a system default."
+  usage_notes: >
+    Takes no payload. Returns {"count", "total", "truncated", "reports":
+    [{"id", "name", "entity", "category", "chartType", "systemDefault"}]}.
+    systemDefault is true for the reports Kylas creates for a new tenant.
+    Lists at most 200; "truncated" is true when there are more.
+  example: {}
+
+- id: setup.marketplace_apps
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/marketplace/public/apps/lookup
+  dynamic_fields: false
+  description: "Marketplace apps whose name contains the query, with their ids."
+  usage_notes: >
+    query: part of the app's name, e.g. "WhatsApp". Returns {"query",
+    "count", "apps": [{"id", "name"}]}. App ids differ per environment:
+    always look an app up by name instead of reusing a stored id.
+  example: {query: "WhatsApp"}
+
+- id: setup.installed_apps
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: /v1/marketplace/installed-apps
+  dynamic_fields: false
+  description: "Marketplace apps the current user has installed, and whether each is enabled."
+  usage_notes: >
+    Takes no payload. Returns {"count", "total", "truncated", "apps":
+    [{"appId", "name", "enabled"}]}. Installs are per user. appId matches
+    the "id" from setup.marketplace_apps.
+  example: {}
+
+- id: setup.snapshot
+  bucket: setup
+  intent: lookup
+  method: GET
+  path: (several setup.* reads)
+  dynamic_fields: false
+  description: "Several setup.* reads in one call, run in parallel; each section fails on its own."
+  usage_notes: >
+    sections: a list of section names. Without an argument: usage,
+    products, teams, users, profiles, reports, installed_apps. With one,
+    written "<name>:<argument>": fields:<entity>, pipelines:<lead|deal>,
+    pipeline_details:<pipeline id>, profile_details:<profile id>.
+    products, teams, users, pipelines and pipeline_details hold the text of
+    the existing product.lookup, team.lookup, user.lookup, pipeline.lookup
+    and pipeline.details ids; every other section holds a JSON object.
+    Returns {"<section>": <that read's data>}
+    keyed exactly as asked; a section that fails, or an unknown section,
+    holds {"error": {"code", "message"}} instead and the others still
+    return. At most 4 sections read at once, and a section Kylas rate
+    limits (429) is retried once after a second. Ask only for the sections
+    you need.
+  example: {sections: ["usage", "fields:lead", "pipelines:lead", "teams"]}
