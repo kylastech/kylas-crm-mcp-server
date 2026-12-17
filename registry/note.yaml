@@ -27,3 +27,55 @@
     entity_type: "lead"
     entity_id: 12345
     note_text: "Spoke with client regarding the renewal proposal."
+
+- id: note.search
+  bucket: note
+  intent: search
+  method: POST
+  path: /v1/notes/search/{entity}, /v1/notes/tasks/related/search, /v1/{call-logs|meetings}/notes/related/search
+  dynamic_fields: false
+  description: "Search ONE type of notes (lead, deal, contact, company, task, meeting or call log) by record, author and date."
+  usage_notes: >
+    ONE note type per call. There is no "all": for several types call once per
+    type, and only when the user asked for them.
+
+    SCOPE FIRST. If the user did not say which notes ("show all notes", "notes I
+    wrote today"), ask: leads, deals, contacts, companies, tasks, meetings or call
+    logs? (use the tenant's labels from get_entity_labels). Sending neither
+    written_on nor entity_type returns {needs_scope} and searches nothing.
+
+    written_on — the note type: lead, deal, contact, company, task, meeting or
+    call_log. Default: entity_type.
+    entity_type + entity_id — the record (find the ID first; never guess). Its own
+    notes: written_on = entity_type (one ID or a list). Notes on ONE
+    lead/deal/contact/company's linked tasks, meetings or calls: written_on
+    task | meeting | call_log. With a task/meeting/call_log ID send NO author/date
+    filters (Kylas rejects them; filter the few notes yourself).
+    created_by — author ID or list (user.lookup; "me" = get_current_user id).
+    owner — the NOTE's owner, ID or list (usually its author; NOT the record's
+    owner). Lead/deal/contact/company notes only.
+    created_from / created_to — YYYY-MM-DD (whole day in time_zone) or ISO.
+    date_range — instead of from/to (schema enum, or last_<N>_days / next_<N>_days,
+    N 1-364). Resolved in time_zone.
+    time_zone — ALWAYS send the user's IANA zone; never convert to UTC yourself.
+    filters — only for what the shortcuts can't say:
+    [{field: createdBy|ownerId, operator: equal|not_equal|in|not_in|is_null|is_not_null, value}]
+    (in/not_in: an array of IDs; ownerId only on lead/deal/contact/company)
+    [{field: createdAt, operator: greater|greater_or_equal|less|less_or_equal|between|not_between, value}]
+    Fetch one page (page is 0-based); ask before more.
+
+    Examples:
+      "notes on lead 12"                 {entity_type: lead, entity_id: 12}
+      "everything on lead 12"            4 calls, written_on lead, task, meeting, call_log,
+                                         each with {entity_type: lead, entity_id: 12}
+      "call notes of deal 7"             {entity_type: deal, entity_id: 7, written_on: call_log}
+      "my deal notes this week"          {written_on: deal, created_by: <my id>,
+                                          date_range: current_week, time_zone}
+      "lead notes owned by Asha or Ravi" {written_on: lead, owner: [<id>, <id>]}
+      "notes on task 5"                  {entity_type: task, entity_id: 5}
+
+    Response: {type, entity?, filters?, page, total, hasMore, notes: [{id, text,
+    by: {id, name}, at (UTC; show in the user's timezone), on (record/task/
+    meeting/call id)}]}. ok:false "not available" = not deployed in this
+    environment yet: say so, don't retry. "scope_note" explains a limit; pass it on.
+  example: {entity_type: "lead", entity_id: 12345}
