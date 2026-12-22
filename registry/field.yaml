@@ -1,0 +1,85 @@
+# registry/field.yaml
+#
+# Create and change an entity's fields. Same split as setup.yaml: this file
+# says what each operation is and how to use it; the request schema is the
+# hidden tool's own inputSchema in app/fields.py, and execute_request sends
+# each id to its function in _SETUP_WRITE_ROUTERS (app/tools.py). Every id
+# returns a compact JSON object under "data".
+
+- id: field.create
+  bucket: field
+  intent: create
+  method: POST
+  path: /v1/{entity}/fields
+  dynamic_fields: false
+  description: "Create a custom field on leads, contacts, tasks, deals, companies, products, meetings, call logs or quotations."
+  usage_notes: >
+    entity: lead, contact, task, deal, company, product, meeting, call_log or
+    quotation. label: the name users see, at most 50 characters, no quotes.
+    field_type: TEXT_FIELD (single-line text), PARAGRAPH_TEXT (multi-line
+    text), NUMBER, PICK_LIST (one choice), CHECKBOX (yes/no), DATE_PICKER,
+    DATETIME_PICKER or URL; MULTI_PICKLIST (several choices) and FILE on
+    lead, contact, deal and company only; LOOK_UP on lead only, with
+    lookup_entity COMPANY or CONTACT. If the user has not said what type of
+    field they want, ASK them (offer these types in plain words); never pick
+    one yourself. options: the option labels, required for PICK_LIST and
+    MULTI_PICKLIST (at most 100; repeats are dropped and listed in
+    "skipped_options"). Settings, each only where Kylas's field form shows
+    it: filterable (not PARAGRAPH_TEXT or URL); sortable (TEXT_FIELD,
+    NUMBER, DATE_PICKER, DATETIME_PICKER, PICK_LIST; PICK_LIST not on task,
+    product, meeting, call_log or quotation); min_length and max_length
+    (TEXT_FIELD up to 255, NUMBER up to 15 digits, PARAGRAPH_TEXT up to 2550;
+    not on meeting, call_log or quotation); regex (TEXT_FIELD only, not on
+    meeting, call_log or quotation): PAN_CARD, EMAIL, DRIVER_LICENCE,
+    VOTING_CARD or PASSPORT, which set their own length, so leave
+    min_length/max_length out; on company, Kylas keeps a regex only when the
+    field is changed, so create it first, then set regex with field.update;
+    visible_on_deal and visible_on_quotation
+    (product only). Required is not set here: a new field is not
+    required. If a field with this label or name already exists the
+    answer is error ALREADY_EXISTS with error.existing {id, name, label,
+    type, standard, active}: use that field (change it with field.update),
+    do not create another. Returns {"entity", "id", "name"?, "label",
+    "type", "standard", "required", "filterable", "sortable", "active",
+    "options"?, "skipped_options"?}.
+  example: {entity: "lead", label: "Budget Range", field_type: "PICK_LIST", options: ["Under 5L", "5L to 20L", "Over 20L"], filterable: true}
+
+- id: field.update
+  bucket: field
+  intent: update
+  method: PUT
+  path: /v1/{entity}/fields/{id}
+  dynamic_fields: false
+  description: "Change a field (custom or standard): label, description, filterable, sortable, length, regex or product visibility, or add picklist options."
+  usage_notes: >
+    entity: as for field.create. field: the field's current label or name
+    (standard fields too, e.g. "Source"). Give only what changes: new_label,
+    description, filterable, sortable, min_length, max_length,
+    regex (NONE removes it), visible_on_deal, visible_on_quotation,
+    add_options (option labels to add to a picklist). Each setting is
+    allowed only where field.create allows it, and some standard fields
+    keep theirs fixed; the error says which. Required is not changed
+    here. Existing options are always
+    kept; labels already there, turned-off ones included, are skipped and
+    listed in "skipped_options". Options cannot be renamed, removed or
+    turned off here, and some standard picklists (country, currency,
+    timezone, deal status, units, most company and meeting picklists) take
+    no new options. A turned-off field must be turned on with
+    field.set_active first. Returns the field as field.create does, plus
+    "added_options".
+  example: {entity: "deal", field: "Industry Segment", add_options: ["Healthcare"], filterable: true}
+
+- id: field.set_active
+  bucket: field
+  intent: set_active
+  method: PUT
+  path: /v1/{entity}/fields/{id}/{activate|deactivate}
+  dynamic_fields: false
+  description: "Turn a custom field on or off."
+  usage_notes: >
+    entity: as for field.create. field: the custom field's label or name.
+    active: true turns it on, false turns it off; turning off also clears
+    required, sortable and filterable. Standard fields cannot be turned off.
+    Returns the field with "changed": false when it was already in that
+    state.
+  example: {entity: "lead", field: "Budget Range", active: false}
