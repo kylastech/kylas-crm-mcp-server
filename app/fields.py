@@ -429,6 +429,13 @@ async def _list_fields(entity: str) -> List[Dict[str, Any]]:
     return [field for field in data or [] if isinstance(field, dict)]
 
 
+async def entity_fields(entity: Any) -> Tuple[str, List[Dict[str, Any]]]:
+    """The entity as named here (lead, call_log, ...) and every field it has,
+    on and off. setup.fields reads through this, so it covers the same entities."""
+    key = _entity(entity)
+    return key, await _list_fields(key)
+
+
 def _matching(fields: List[Dict[str, Any]], wanted: Any) -> List[Dict[str, Any]]:
     key = _norm(wanted)
     return [f for f in fields if key in (_norm(f.get("displayName")), _norm(f.get("name")))]
@@ -624,7 +631,7 @@ async def set_field_active_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 _WRITE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
-_Entity = Literal["lead", "contact", "task", "deal", "company", "product", "meeting", "call_log", "quotation"]
+FieldEntity = Literal["lead", "contact", "task", "deal", "company", "product", "meeting", "call_log", "quotation"]
 _FieldType = Literal["TEXT_FIELD", "PARAGRAPH_TEXT", "NUMBER", "PICK_LIST", "MULTI_PICKLIST", "CHECKBOX",
                      "DATE_PICKER", "DATETIME_PICKER", "URL", "FILE", "LOOK_UP"]
 _Regex = Literal["NONE", "PAN_CARD", "EMAIL", "DRIVER_LICENCE", "VOTING_CARD", "PASSPORT"]
@@ -632,7 +639,7 @@ _Regex = Literal["NONE", "PAN_CARD", "EMAIL", "DRIVER_LICENCE", "VOTING_CARD", "
 
 @mcp.tool(annotations=_WRITE)
 async def create_field(
-    entity: _Entity,
+    entity: FieldEntity,
     label: str,
     field_type: _FieldType,
     options: Optional[List[str]] = None,
@@ -656,7 +663,7 @@ async def create_field(
 
 @mcp.tool(annotations={**_WRITE, "destructiveHint": True, "idempotentHint": True})
 async def update_field(
-    entity: _Entity,
+    entity: FieldEntity,
     field: str,
     new_label: Optional[str] = None,
     description: Optional[str] = None,
@@ -679,6 +686,6 @@ async def update_field(
 
 
 @mcp.tool(annotations={**_WRITE, "destructiveHint": True, "idempotentHint": True})
-async def set_field_active(entity: _Entity, field: str, active: bool) -> str:
+async def set_field_active(entity: FieldEntity, field: str, active: bool) -> str:
     """Turn a custom field on or off. See the field.set_active usage notes."""
     return json.dumps(await set_field_active_logic({"entity": entity, "field": field, "active": active}))

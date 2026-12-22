@@ -1659,7 +1659,8 @@ _META_LOOKUP_ROUTERS: Dict[str, Any] = {
     "meeting.cancel": _cancel_meeting_router,
     "meeting.delete": _delete_meeting_router,
     # setup.* routers return a dict, so execute_request's "data" is JSON, not text.
-    "setup.fields": lambda payload: setup_fields_logic(payload["entity"]),
+    "setup.fields": lambda payload: setup_fields_logic(payload.get("entity"),
+                                                       payload.get("include_inactive", False)),
     "setup.usage": lambda payload: setup_usage_logic(),
     "setup.profiles": lambda payload: setup_profiles_logic(),
     "setup.profile_details": lambda payload: setup_profile_details_logic(payload["profile_id"]),

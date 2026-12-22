@@ -17,17 +17,13 @@ from typing import Any, Dict, List, Optional
 from app.client import KylasAPIError, get_client, handle_api_response
 from app.config import logger
 from app.entities import (
-    _fetch_company_fields,
-    _fetch_contact_fields,
-    _fetch_deal_fields,
-    _fetch_lead_fields,
-    _fetch_task_fields,
     get_pipeline_details_logic,
     lookup_pipelines_logic,
     lookup_products_logic,
     lookup_teams_logic,
     lookup_users_logic,
 )
+from app.fields import FieldEntity, entity_fields
 from app.server import mcp
 
 
@@ -35,38 +31,20 @@ from app.server import mcp
 # setup.fields
 # ---------------------------------------------------------------------------
 
-async def _fetch_product_fields() -> List[Dict[str, Any]]:
-    """Product field metadata (sd-product GET /v1/products/fields), active only."""
-    async with get_client() as client:
-        response = await client.get("/v1/products/fields")
-        data = await handle_api_response(response, "Fetch product fields")
-    if isinstance(data, dict):
-        data = data.get("data", data.get("content", []))
-    return [f for f in (data or []) if isinstance(f, dict) and f.get("active", True)]
-
-
-SETUP_FIELD_FETCHERS = {
-    "lead": _fetch_lead_fields,
-    "deal": _fetch_deal_fields,
-    "contact": _fetch_contact_fields,
-    "company": _fetch_company_fields,
-    "task": _fetch_task_fields,
-    "product": _fetch_product_fields,
-}
-
 _PICKLIST_TYPES = {"PICK_LIST", "MULTI_PICKLIST"}
 
 
 def _picklist_values(field: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The option list, wherever this entity's API puts it: leads use
-    picklist.values, deals picklist.picklistValues, products pickLists."""
+    picklist.values; deals, companies, meetings, call logs and quotations
+    picklist.picklistValues; products pickLists."""
     picklist = field.get("picklist") or {}
     values = picklist.get("values") or picklist.get("picklistValues") or field.get("pickLists") or []
     return [v for v in values if isinstance(v, dict)]
 
 
-def compact_field(field: Dict[str, Any]) -> Dict[str, Any]:
-    """One field as the few facts a planner needs."""
+def compact_field(field: Dict[str, Any], with_active: bool = False) -> Dict[str, Any]:
+    """One field as the few facts a planner needs; with_active adds whether it is on."""
     standard = bool(field.get("standard", False))
     out: Dict[str, Any] = {
         "name": field.get("name", ""),
@@ -75,6 +53,8 @@ def compact_field(field: Dict[str, Any]) -> Dict[str, Any]:
         "standard": standard,
         "required": bool(field.get("required", False)),
     }
+    if with_active:
+        out["active"] = bool(field.get("active", True))
     if not standard and field.get("id") is not None:
         out["id"] = field["id"]
     if out["type"] in _PICKLIST_TYPES:
@@ -86,12 +66,11 @@ def compact_field(field: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-async def setup_fields_logic(entity: str) -> Dict[str, Any]:
-    key = (entity or "").strip().lower()
-    fetch = SETUP_FIELD_FETCHERS.get(key)
-    if fetch is None:
-        raise ValueError(f"entity must be one of {sorted(SETUP_FIELD_FETCHERS)}, got {entity!r}")
-    fields = [compact_field(f) for f in await fetch()]
+async def setup_fields_logic(entity: Any, include_inactive: Any = False) -> Dict[str, Any]:
+    if not isinstance(include_inactive, bool):
+        raise ValueError(f"include_inactive must be true or false, got {include_inactive!r}")
+    key, listed = await entity_fields(entity)
+    fields = [compact_field(f, include_inactive) for f in listed if include_inactive or f.get("active", True)]
     return {
         "entity": key,
         "count": len(fields),
@@ -363,12 +342,12 @@ async def setup_snapshot_logic(sections: Any) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 @mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
-async def setup_fields(entity: str) -> str:
+async def setup_fields(entity: FieldEntity, include_inactive: bool = False) -> str:
     """
-    Compact list of an entity's active fields with picklist options.
-    entity: lead, deal, contact, company, task or product.
+    Compact list of an entity's fields with picklist options: active ones, or
+    all of them with include_inactive.
     """
-    return json.dumps(await setup_fields_logic(entity))
+    return json.dumps(await setup_fields_logic(entity, include_inactive))
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
