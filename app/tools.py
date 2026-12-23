@@ -25,6 +25,7 @@ from app.setup import (
     setup_snapshot_logic,
     setup_usage_logic,
 )
+from app.fields import AlreadyExistsError, create_field_logic, set_field_active_logic, update_field_logic
 from app.entities import (
     _build_call_log_search_json_rule,
     _build_company_search_json_rule,
@@ -777,10 +778,10 @@ def list_tool(
     description}]} — never a schema (that is build_payload's job).
 
     bucket: lead, contact, deal, task, company, meeting, call_log, quotation,
-      report, note, setup (tenant configuration reads) or _meta. Omit for
-      every bucket.
+      report, note, setup (tenant configuration reads), field (create and
+      change fields) or _meta. Omit for every bucket.
     intent: get, search, search_by_term, search_idle, create, update, lookup,
-      preview, cancel or delete. Omit for any.
+      preview, cancel, delete or set_active. Omit for any.
     Not every bucket has every intent — call with bucket=... rather than
     assume an id exists.
     """
@@ -1022,7 +1023,9 @@ async def build_payload(id: str, fields: Optional[List[str]] = None, entity: Opt
     # (get_lead/get_contact/search_entity/create_entity), never a
     # hand-authored one — see _real_get_schema/_real_search_schema/
     # _real_create_schema and the snapshot mechanism above.
-    if entry["intent"] == "get":
+    if id in _SETUP_WRITE_ROUTERS:
+        schema = _real_get_schema(_REGISTRY_ID_TO_META_TOOL[id])
+    elif entry["intent"] == "get":
         original_get_tool = _REGISTRY_BUCKET_TO_GET_TOOL.get(entry["bucket"])
         schema = _real_get_schema(original_get_tool) if original_get_tool else (entry.get("schema") or {})
     elif entry["intent"] == "search":
@@ -1172,6 +1175,8 @@ async def execute_request(id: str, payload: Dict[str, Any]) -> str:
     value, required field, business rule); message is often only a status.
     error.code: UNKNOWN_ID (call list_tool), NOT_WIRED, BAD_PAYLOAD (missing or
     wrong-typed field), SEARCH_FAILED, else Kylas's HTTP status or KYLAS_ERROR.
+    A create that finds one with the same name answers ALREADY_EXISTS, with
+    error.existing (its id): use that one, do not create again.
     "data" differs per id: a record dict for get/create/update, a readable
     text for searches.
 
@@ -1192,7 +1197,10 @@ async def execute_request(id: str, payload: Dict[str, Any]) -> str:
     payload = payload or {}
 
     try:
-        if intent == "get":
+        write_router = _SETUP_WRITE_ROUTERS.get(id)
+        if write_router:
+            result = await write_router(payload)
+        elif intent == "get":
             # The id-field name genuinely differs per bucket (lead_id vs
             # contact_id) — derived from the same real snapshot build_payload
             # already uses for this bucket's schema, not a second hardcoded map.
@@ -1260,6 +1268,8 @@ async def execute_request(id: str, payload: Dict[str, Any]) -> str:
             return json.dumps({"ok": False, "error": {"code": "SEARCH_FAILED", "message": result}})
         result = compact_text(result) if isinstance(result, str) else result
         return json.dumps({"ok": True, "status": 200, "data": result}, default=str)
+    except AlreadyExistsError as e:
+        return json.dumps({"ok": False, "error": e.to_dict()}, indent=2, default=str)
     except KylasAPIError as e:
         error_obj = {"code": str(e.status_code or "KYLAS_ERROR"), "message": e.message}
         # e.response_body is Kylas's own raw error body (set by handle_api_response) —
@@ -1448,6 +1458,7 @@ for _name in (
     "setup_fields",
     "setup_usage", "setup_profiles", "setup_profile_details", "setup_reports",
     "setup_marketplace_apps", "setup_installed_apps", "setup_snapshot",
+    "create_field", "update_field", "set_field_active",
     "add_note", "cancel_meeting", "delete_meeting",
 ):
     _snapshot_original_tool_parameters(_name)
@@ -1484,6 +1495,9 @@ _REGISTRY_ID_TO_META_TOOL: Dict[str, str] = {
     "setup.marketplace_apps": "setup_marketplace_apps",
     "setup.installed_apps": "setup_installed_apps",
     "setup.snapshot": "setup_snapshot",
+    "field.create": "create_field",
+    "field.update": "update_field",
+    "field.set_active": "set_field_active",
 }
 
 
@@ -1645,7 +1659,8 @@ _META_LOOKUP_ROUTERS: Dict[str, Any] = {
     "meeting.cancel": _cancel_meeting_router,
     "meeting.delete": _delete_meeting_router,
     # setup.* routers return a dict, so execute_request's "data" is JSON, not text.
-    "setup.fields": lambda payload: setup_fields_logic(payload["entity"]),
+    "setup.fields": lambda payload: setup_fields_logic(payload.get("entity"),
+                                                       payload.get("include_inactive", False)),
     "setup.usage": lambda payload: setup_usage_logic(),
     "setup.profiles": lambda payload: setup_profiles_logic(),
     "setup.profile_details": lambda payload: setup_profile_details_logic(payload["profile_id"]),
@@ -1653,6 +1668,16 @@ _META_LOOKUP_ROUTERS: Dict[str, Any] = {
     "setup.marketplace_apps": lambda payload: setup_marketplace_apps_logic(payload["query"]),
     "setup.installed_apps": lambda payload: setup_installed_apps_logic(),
     "setup.snapshot": lambda payload: setup_snapshot_logic(payload["sections"]),
+}
+
+# Ids that create or change a tenant's setup (custom fields, ...). Their
+# "create"/"update" is not a record create/update, so execute_request checks
+# this map before routing by intent, and build_payload takes the schema of
+# the id's tool in _REGISTRY_ID_TO_META_TOOL. One line per id.
+_SETUP_WRITE_ROUTERS: Dict[str, Any] = {
+    "field.create": create_field_logic,
+    "field.update": update_field_logic,
+    "field.set_active": set_field_active_logic,
 }
 
 

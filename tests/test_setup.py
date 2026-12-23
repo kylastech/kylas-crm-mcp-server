@@ -36,11 +36,17 @@ LEAD_FIELDS = [
 ]
 
 
+def _fields_answer(fields):
+    """Patch the one Kylas call setup.fields makes (through app.fields) to answer `fields`."""
+    return patch("app.fields._call", new=AsyncMock(return_value=fields))
+
+
 @pytest.mark.asyncio
 async def test_fields_are_compact_with_custom_ids_and_enabled_options():
-    with patch.dict(setup.SETUP_FIELD_FETCHERS, {"lead": AsyncMock(return_value=LEAD_FIELDS)}):
+    with _fields_answer(LEAD_FIELDS) as call:
         result = json.loads(await execute_request("setup.fields", {"entity": "Lead"}))
 
+    call.assert_awaited_once_with("GET", "/v1/entities/lead/fields", "List lead fields")
     assert result["ok"] is True
     assert result["data"] == {
         "entity": "lead",
@@ -65,26 +71,57 @@ def test_deal_and_product_picklists_are_read_from_their_own_keys():
     assert setup.compact_field(product)["options"] == [{"id": 2, "name": "COURSE", "label": "Course"}]
 
 
-@pytest.mark.asyncio
-async def test_product_fields_come_from_the_product_service():
-    get_client, handle, client = _client_returning([
-        {"id": 3, "name": "name", "displayName": "Name", "type": "TEXT_FIELD", "standard": True, "active": True},
-        {"id": 4, "name": "cfOld", "displayName": "Old", "type": "TEXT_FIELD", "standard": False, "active": False},
-    ])
-    with get_client, handle:
-        result = json.loads(await execute_request("setup.fields", {"entity": "product"}))
+ON_AND_OFF = [
+    {"id": 3, "name": "name", "displayName": "Name", "type": "TEXT_FIELD", "standard": True, "active": True},
+    {"id": 4, "name": "cfOld", "displayName": "Old", "type": "TEXT_FIELD", "standard": False, "active": False},
+]
 
-    client.get.assert_awaited_once_with("/v1/products/fields")
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entity,key,path", [
+    ("product", "product", "/v1/products/fields"),
+    ("deal", "deal", "/v1/deals/fields"),
+    ("company", "company", "/v1/companies/fields"),
+    ("task", "task", "/v1/entities/task/fields"),
+    ("contact", "contact", "/v1/entities/contact/fields"),
+    ("meeting", "meeting", "/v1/meetings/fields"),
+    ("call_log", "call_log", "/v1/call-logs/fields"),
+    ("Quotation", "quotation", "/v1/quotations/fields"),
+])
+async def test_each_entity_is_read_from_its_own_service_active_only(entity, key, path):
+    with _fields_answer(ON_AND_OFF) as call:
+        result = json.loads(await execute_request("setup.fields", {"entity": entity}))
+
+    assert call.await_args.args[:2] == ("GET", path)
+    assert result["data"]["entity"] == key
     assert [f["name"] for f in result["data"]["fields"]] == ["name"]
+    assert "active" not in result["data"]["fields"][0]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("payload", [{}, {"entity": "invoice"}])
+async def test_include_inactive_adds_turned_off_fields_with_their_state():
+    quotation_status = {"id": 9, "name": "status", "displayName": "Status", "type": "PICK_LIST", "standard": True,
+                        "active": True, "picklist": {"picklistValues": [{"id": 1, "name": "DRAFT",
+                                                                         "displayName": "Draft"}]}}
+    with _fields_answer([*ON_AND_OFF, quotation_status]):
+        result = json.loads(await execute_request(
+            "setup.fields", {"entity": "quotation", "include_inactive": True}))
+
+    assert result["data"]["count"] == 3 and result["data"]["customCount"] == 1
+    assert [(f["name"], f["active"]) for f in result["data"]["fields"]] == [
+        ("name", True), ("cfOld", False), ("status", True)]
+    assert result["data"]["fields"][2]["options"] == [{"id": 1, "name": "DRAFT", "label": "Draft"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("payload", [{}, {"entity": "invoice"}, {"entity": "lead", "include_inactive": "yes"}])
 async def test_fields_without_a_supported_entity_is_a_bad_payload(payload):
-    result = json.loads(await execute_request("setup.fields", payload))
+    with _fields_answer(LEAD_FIELDS) as call:
+        result = json.loads(await execute_request("setup.fields", payload))
 
     assert result["ok"] is False
     assert result["error"]["code"] == "BAD_PAYLOAD"
+    call.assert_not_awaited()
 
 
 def test_setup_ids_are_listed_and_read_only():
@@ -100,6 +137,8 @@ async def test_build_payload_shows_the_hidden_tools_schema():
     result = json.loads(await build_payload("setup.fields"))
 
     assert result["schema"]["properties"]["entity"]["type"] == "string"
+    assert "call_log" in result["schema"]["properties"]["entity"]["enum"]
+    assert result["schema"]["properties"]["include_inactive"] == {"default": False, "type": "boolean"}
     assert result["schema"]["required"] == ["entity"]
 
 

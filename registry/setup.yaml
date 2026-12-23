@@ -16,14 +16,18 @@
   method: GET
   path: /v1/entities/{entity}/fields
   dynamic_fields: false
-  description: "Compact list of an entity's active fields (standard and custom) with picklist options."
+  description: "Compact list of an entity's fields (standard and custom) with picklist options: active ones, or all with include_inactive."
   usage_notes: >
-    entity: lead, deal, contact, company, task or product. Returns
-    {"entity", "count", "customCount", "fields": [{"name", "label", "type",
-    "standard", "required", "id"?, "options"?}]}. "id" is present on custom
-    fields only; "options" on picklist fields only, each {"id", "name",
-    "label"}. Use it to check whether a field already exists (by name or
-    label) before suggesting a new one.
+    entity: lead, contact, task, deal, company, product, meeting, call_log or
+    quotation. Returns {"entity", "count", "customCount", "fields":
+    [{"name", "label", "type", "standard", "required", "active"?, "id"?,
+    "options"?}]}. Only active fields by default; include_inactive: true adds
+    the turned-off ones and gives every field "active". "id" is present on
+    custom fields only; "options" on picklist fields only, each {"id",
+    "name", "label"}, turned-off options left out. Use it to check whether a
+    field already exists (by name or label) before suggesting a new one; a
+    turned-off field still holds its name, so read with include_inactive
+    for that check.
   example: {entity: "lead"}
 
 - id: setup.usage

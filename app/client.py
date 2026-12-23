@@ -162,6 +162,13 @@ class _ThrottledClient:
         finally:
             _after_api_call()
 
+    async def delete(self, url: str, **kwargs: Any) -> httpx.Response:
+        await _before_api_call()
+        try:
+            return await self._client.delete(url, **kwargs)
+        finally:
+            _after_api_call()
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._client, name)
 

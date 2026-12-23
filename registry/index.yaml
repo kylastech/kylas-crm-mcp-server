@@ -27,6 +27,7 @@ buckets:
   - report
   - note
   - setup
+  - field
   - _meta
 
 intents:
@@ -40,4 +41,5 @@ intents:
   - preview
   - cancel
   - delete
+  - set_active
 
