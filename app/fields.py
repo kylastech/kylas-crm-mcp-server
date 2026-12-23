@@ -3,12 +3,13 @@ contacts, tasks, deals, companies, products, meetings, call logs and
 quotations.
 
 Each entity's fields live in a different Kylas service, so the paths differ
-per entity (_ENTITIES). What can be set follows Kylas's own field form: the
-types per entity, which fields may be filterable or sortable, where min/max
-length applies, the regex choices, and which picklists take new
-options. An update reads the field and sends the whole field back: some
-services reset what the body leaves out, and companies refuse an update that
-drops an existing option. Options are only ever added.
+per entity (_ENTITIES). A field's label, description, picklist options,
+filterable and sortable can be set, each checked against Kylas's own field
+form: the types per entity, which fields may be filterable or sortable, and
+which picklists take new options. An update reads the field and sends the
+whole field back, everything else as it was: some services reset what the
+body leaves out, and companies refuse an update that drops an existing
+option. Options are only ever added.
 
 The *_logic functions take execute_request's payload and return a compact
 dict. A create whose label is taken raises AlreadyExistsError; a bad payload
@@ -114,19 +115,18 @@ _TYPES = {
     "DATETIME_PICKER": "date and time",
     "URL": "web link",
     "FILE": "file upload",
-    "LOOK_UP": "link to a company or contact",
 }
 _MULTI_AND_FILE_ENTITIES = ("lead", "contact", "deal", "company")
 _PICKLIST_TYPES = ("PICK_LIST", "MULTI_PICKLIST")
-_LOOKUP_TARGETS = ("COMPANY", "CONTACT")
 
 # Which settings the form shows or locks.
 _NOT_FILTERABLE_TYPES = ("PARAGRAPH_TEXT", "URL", "GPS_COORDINATES")
 _SORTABLE_TYPES = ("PICK_LIST", "NUMBER", "DATE_PICKER", "TIME_PICKER", "DATETIME_PICKER",
                    "AUTO_INCREMENT", "TEXT_FIELD", "MONEY", "DISCOUNT")
 _NO_SORTABLE_PICKLIST = ("task", "product", "meeting", "call_log", "quotation")
+# Custom fields whose length and regex Kylas keeps (sent back unchanged on an update).
 _NO_LENGTH_ENTITIES = ("meeting", "call_log", "quotation")
-_MAX_LENGTHS = {"TEXT_FIELD": 255, "NUMBER": 15, "PARAGRAPH_TEXT": 2550}
+_LENGTH_TYPES = ("TEXT_FIELD", "NUMBER", "PARAGRAPH_TEXT")
 _DEAL_LOCKED = {"price", "quantity", "discount", "units", "paymentName", "amount", "dueDate",
                 "status", "statusChangedAt", "partPayments"}
 _COMPANY_LOCKED = {"address", "timezone"}
@@ -139,14 +139,6 @@ _QUOTATION_NOT_SORTABLE = {"quantity", "price", "discount", "tax", "totalAmount"
                            "approvalStateChangedAt"}
 _READ_ONLY_PICKLISTS = {"COUNTRY", "CURRENCY", "DATE_FORMAT", "LANG", "MONEY_FORMAT", "NUMBER_FORMAT",
                         "TIMEZONE", "reminder"}
-# The form's regex choices: (pattern, fixed min length, fixed max length).
-_REGEXES: Dict[str, Tuple[str, Optional[int], Optional[int]]] = {
-    "PAN_CARD": ("^[A-Z]{5}[0-9]{4}[A-Z]{1}$", 10, 10),
-    "EMAIL": (r"^[\w.%+-]+@[\w.-]+\.[A-Za-z]{2,}$", None, None),
-    "DRIVER_LICENCE": ("^[A-Za-z]{2}[- ]?[0-9]{2}[- ]?[0-9]{4}[- ]?[0-9]{7}$", 15, 18),
-    "VOTING_CARD": ("^[A-Z]{3}[0-9]{7}$", 10, 10),
-    "PASSPORT": ("^[A-Z][0-9]{7}$", 8, 8),
-}
 _MAX_LABEL = 50
 _MAX_OPTION = 255
 _MAX_NEW_OPTIONS = 100
@@ -170,8 +162,6 @@ def _allowed_types(entity: str) -> List[str]:
              "DATETIME_PICKER", "URL"]
     if entity in _MULTI_AND_FILE_ENTITIES:
         types += ["MULTI_PICKLIST", "FILE"]
-    if entity == "lead":
-        types.append("LOOK_UP")
     return types
 
 
@@ -205,6 +195,13 @@ def _description(value: Any) -> Optional[str]:
     return text or None
 
 
+def _only(payload: Dict[str, Any], allowed: Tuple[str, ...], endpoint: str) -> None:
+    """Refuse a setting this id does not take, rather than drop it unseen."""
+    extra = sorted(key for key, value in payload.items() if key not in allowed and value is not None)
+    if extra:
+        raise ValueError(f"{endpoint} does not set {', '.join(extra)}; it takes only {', '.join(allowed)}")
+
+
 def _flag(payload: Dict[str, Any], key: str) -> Optional[bool]:
     value = payload.get(key)
     if value is None or isinstance(value, bool):
@@ -213,33 +210,6 @@ def _flag(payload: Dict[str, Any], key: str) -> Optional[bool]:
     if text in ("true", "false"):
         return text == "true"
     raise ValueError(f"{key} must be true or false; got {value!r}")
-
-
-def _length(payload: Dict[str, Any], key: str) -> Optional[int]:
-    value = payload.get(key)
-    if value is None:
-        return None
-    if isinstance(value, float) and value.is_integer():
-        value = int(value)
-    if isinstance(value, str) and value.strip().isdigit():
-        value = int(value.strip())
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise ValueError(f"{key} must be a whole number, 0 or more; got {value!r}")
-    return value
-
-
-def _regex(value: Any) -> Tuple[str, Optional[str], Optional[int], Optional[int]]:
-    """(choice name, pattern, fixed min, fixed max); NONE clears the regex."""
-    key = "_".join(str(value).strip().upper().split())
-    if key in ("NONE", "NO_REGEX", ""):
-        return "NONE", None, None, None
-    if key not in _REGEXES:
-        raise ValueError(f"regex must be one of NONE, {', '.join(_REGEXES)}; got {value!r}")
-    return (key, *_REGEXES[key])
-
-
-def _regex_choice(pattern: Any) -> Optional[str]:
-    return next((name for name, (regex, _, _) in _REGEXES.items() if regex == pattern), None)
 
 
 def _new_options(values: Any, existing: List[str]) -> Tuple[List[str], List[str]]:
@@ -293,7 +263,7 @@ def _sortable_lock(entity: str, field: Dict[str, Any]) -> bool:
 
 
 def _length_supported(entity: str, field: Dict[str, Any]) -> bool:
-    return (not field.get("standard") and field.get("type") in _MAX_LENGTHS
+    return (not field.get("standard") and field.get("type") in _LENGTH_TYPES
             and entity not in _NO_LENGTH_ENTITIES)
 
 
@@ -319,9 +289,9 @@ def _options_lock(entity: str, field: Dict[str, Any]) -> Optional[str]:
 
 
 def _settings(entity: str, field: Dict[str, Any], payload: Dict[str, Any]) -> Dict[str, Any]:
-    """The Kylas body keys for the settings in payload, checked against what
-    the field form allows for this field. field is the current field, or the
-    new one ({"type", "standard": False}) on a create."""
+    """filterable/sortable from payload that differ from the field's own,
+    checked against what the field form allows for it. field is the current
+    field, or the new one ({"type", "standard": False}) on a create."""
     label = field.get("displayName") or field.get("name") or "this field"
     what = f"{label!r} ({field.get('type')}) on {entity}"
     out: Dict[str, Any] = {}
@@ -333,55 +303,6 @@ def _settings(entity: str, field: Dict[str, Any], payload: Dict[str, Any]) -> Di
         if locked(entity, field):
             raise ValueError(f"{key} cannot be {'set' if value else 'turned off'} for {what}")
         out[key] = value
-
-    regex_given = payload.get("regex") is not None
-    min_length, max_length = _length(payload, "min_length"), _length(payload, "max_length")
-    if regex_given and not _regex_supported(entity, field):
-        raise ValueError("regex is only for custom TEXT_FIELD fields, and not on meetings, call logs or quotations")
-    if (min_length is not None or max_length is not None) and not _length_supported(entity, field):
-        raise ValueError("min_length and max_length are only for custom TEXT_FIELD, NUMBER and PARAGRAPH_TEXT "
-                         "fields, and not on meetings, call logs or quotations")
-    if regex_given:
-        choice, pattern, fixed_min, fixed_max = _regex(payload["regex"])
-        if entity == "company" and not field.get("id") and pattern:
-            raise ValueError("Kylas saves a company field's regex only when the field is changed: create the "
-                             "field without regex, then call field.update with regex")
-        out["regex"] = pattern
-    else:
-        choice = _regex_choice(field.get("regex"))
-        fixed_min, fixed_max = _REGEXES[choice][1:] if choice else (None, None)
-    if fixed_min is not None:
-        if min_length is not None or max_length is not None:
-            raise ValueError(f"the {choice} regex fixes the length at {fixed_min} to {fixed_max}; "
-                             "leave min_length and max_length out")
-        if regex_given:
-            out["min"], out["max"] = fixed_min, fixed_max
-    if min_length is not None or max_length is not None:
-        limit = _MAX_LENGTHS[field["type"]]
-        for key, value in (("min_length", min_length), ("max_length", max_length)):
-            if value is not None and value > limit:
-                raise ValueError(f"{key} for a {field['type']} field must be at most {limit}; got {value}")
-        if max_length == 0:
-            raise ValueError("max_length must be more than 0")
-        low = min_length if min_length is not None else field.get("min")
-        high = max_length if max_length is not None else field.get("max")
-        if low is not None and high is not None and low > high:
-            raise ValueError(f"min_length ({low}) must not be more than max_length ({high})")
-        if min_length is not None:
-            out["min"] = min_length
-        if max_length is not None:
-            out["max"] = max_length
-    for key in ("regex", "min", "max"):
-        if key in out and field.get("id") and out[key] == field.get(key):
-            del out[key]  # already so in Kylas
-
-    for key, body_key in (("visible_on_deal", "visibleOnDeal"), ("visible_on_quotation", "visibleOnQuotation")):
-        value = _flag(payload, key)
-        if value is None or value == bool(field.get(body_key)):
-            continue
-        if entity != "product" or field.get("standard"):
-            raise ValueError(f"{key} is only for custom product fields")
-        out[body_key] = value
     return out
 
 
@@ -461,7 +382,11 @@ def _existing(entity: str, field: Dict[str, Any]) -> Dict[str, Any]:
 
 # --- field.create / field.update / field.set_active ------------------------------------
 
+_CREATE_KEYS = ("entity", "label", "field_type", "options", "description", "filterable", "sortable")
+
+
 async def create_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
+    _only(payload, _CREATE_KEYS, "field.create")
     entity = _entity(payload.get("entity"))
     label = _label(payload.get("label"), "label")
     field_type = _field_type(entity, payload.get("field_type"))
@@ -492,11 +417,6 @@ async def create_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
         body["pickLists"] = [{"id": None, "name": None, "displayName": option} for option in added]
     elif payload.get("options"):
         raise ValueError("options are only for PICK_LIST and MULTI_PICKLIST fields")
-    if field_type == "LOOK_UP":
-        target = str(payload.get("lookup_entity") or "").strip().upper()
-        if target not in _LOOKUP_TARGETS:
-            raise ValueError(f"lookup_entity must be one of {', '.join(_LOOKUP_TARGETS)} for a LOOK_UP field")
-        body["lookupForEntity"] = target
 
     fields = await _list_fields(entity)
     taken = _matching(fields, label)
@@ -553,11 +473,11 @@ def _update_body(entity: str, field: Dict[str, Any], changes: Dict[str, Any], ne
     return body
 
 
-_UPDATE_KEYS = ("new_label", "description", "filterable", "sortable", "min_length", "max_length",
-                "regex", "visible_on_deal", "visible_on_quotation", "add_options")
+_UPDATE_KEYS = ("new_label", "description", "filterable", "sortable", "add_options")
 
 
 async def update_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
+    _only(payload, ("entity", "field", *_UPDATE_KEYS), "field.update")
     entity = _entity(payload.get("entity"))
     if all(payload.get(key) is None for key in _UPDATE_KEYS):
         raise ValueError(f"Nothing to change: give at least one of {', '.join(_UPDATE_KEYS)}")
@@ -605,6 +525,7 @@ async def update_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def set_field_active_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
+    _only(payload, ("entity", "field", "active"), "field.set_active")
     entity = _entity(payload.get("entity"))
     active = _flag(payload, "active")
     if active is None:
@@ -633,8 +554,7 @@ async def set_field_active_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
 _WRITE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
 FieldEntity = Literal["lead", "contact", "task", "deal", "company", "product", "meeting", "call_log", "quotation"]
 _FieldType = Literal["TEXT_FIELD", "PARAGRAPH_TEXT", "NUMBER", "PICK_LIST", "MULTI_PICKLIST", "CHECKBOX",
-                     "DATE_PICKER", "DATETIME_PICKER", "URL", "FILE", "LOOK_UP"]
-_Regex = Literal["NONE", "PAN_CARD", "EMAIL", "DRIVER_LICENCE", "VOTING_CARD", "PASSPORT"]
+                     "DATE_PICKER", "DATETIME_PICKER", "URL", "FILE"]
 
 
 @mcp.tool(annotations=_WRITE)
@@ -646,18 +566,11 @@ async def create_field(
     description: Optional[str] = None,
     filterable: bool = False,
     sortable: bool = False,
-    min_length: Optional[int] = None,
-    max_length: Optional[int] = None,
-    regex: Optional[_Regex] = None,
-    lookup_entity: Optional[Literal["COMPANY", "CONTACT"]] = None,
-    visible_on_deal: bool = False,
-    visible_on_quotation: bool = False,
 ) -> str:
     """Create a custom field. See the field.create usage notes."""
     return json.dumps(await create_field_logic({
         "entity": entity, "label": label, "field_type": field_type, "options": options,
-        "description": description, "filterable": filterable, "sortable": sortable, "min_length": min_length, "max_length": max_length, "regex": regex, "lookup_entity": lookup_entity,
-        "visible_on_deal": visible_on_deal, "visible_on_quotation": visible_on_quotation,
+        "description": description, "filterable": filterable, "sortable": sortable,
     }))
 
 
@@ -669,19 +582,12 @@ async def update_field(
     description: Optional[str] = None,
     filterable: Optional[bool] = None,
     sortable: Optional[bool] = None,
-    min_length: Optional[int] = None,
-    max_length: Optional[int] = None,
-    regex: Optional[_Regex] = None,
-    visible_on_deal: Optional[bool] = None,
-    visible_on_quotation: Optional[bool] = None,
     add_options: Optional[List[str]] = None,
 ) -> str:
     """Change a field. See the field.update usage notes."""
     return json.dumps(await update_field_logic({
         "entity": entity, "field": field, "new_label": new_label, "description": description,
-        "filterable": filterable, "sortable": sortable, "min_length": min_length,
-        "max_length": max_length, "regex": regex, "visible_on_deal": visible_on_deal,
-        "visible_on_quotation": visible_on_quotation, "add_options": add_options,
+        "filterable": filterable, "sortable": sortable, "add_options": add_options,
     }))
 
 

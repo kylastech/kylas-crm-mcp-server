@@ -124,31 +124,6 @@ async def test_create_uses_each_entitys_own_path_and_body(entity, path, extra):
 
 
 @pytest.mark.asyncio
-async def test_create_sets_lengths_a_regex_lookup_and_product_visibility():
-    patcher, calls = _kylas({
-        ("GET", "/v1/entities/lead/fields"): (200, []),
-        ("POST", "/v1/entities/lead/fields"): (200, {"id": 8}),
-        ("GET", "/v1/products/fields"): (200, []),
-        ("POST", "/v1/products/fields"): (200, {"id": 9}),
-    })
-    with patcher:
-        await create_field_logic({"entity": "lead", "label": "PAN", "field_type": "TEXT_FIELD", "regex": "pan card"})
-        await create_field_logic({"entity": "lead", "label": "Notes", "field_type": "PARAGRAPH_TEXT",
-                                  "min_length": 10, "max_length": "2000"})
-        await create_field_logic({"entity": "lead", "label": "Referrer", "field_type": "LOOK_UP",
-                                  "lookup_entity": "contact"})
-        await create_field_logic({"entity": "product", "label": "Grade", "field_type": "NUMBER",
-                                  "visible_on_deal": True, "max_length": 5})
-
-    posts = [c[2] for c in calls if c[0] == "POST"]
-    assert (posts[0]["regex"], posts[0]["min"], posts[0]["max"]) == ("^[A-Z]{5}[0-9]{4}[A-Z]{1}$", 10, 10)
-    assert (posts[1]["min"], posts[1]["max"]) == (10, 2000)
-    assert posts[2]["lookupForEntity"] == "CONTACT"
-    assert (posts[3]["required"], posts[3]["visibleOnDeal"], posts[3]["visibleOnQuotation"], posts[3]["max"]) == (
-        False, True, False, 5)
-
-
-@pytest.mark.asyncio
 async def test_create_a_quotation_picklist():
     patcher, calls = _kylas({
         ("GET", "/v1/quotations/fields"): (200, []),
@@ -177,25 +152,23 @@ async def test_create_a_quotation_picklist():
     ({"entity": "lead", "label": "Tier", "field_type": "PICK_LIST", "options": "Gold"}, "options must be a list"),
     ({"entity": "lead", "label": "Tier", "field_type": "PICK_LIST", "options": ["--"]}, "needs at least one letter"),
     ({"entity": "lead", "label": "Note", "field_type": "URL", "options": ["A"]}, "options are only for PICK_LIST"),
-    ({"entity": "lead", "label": "Ref", "field_type": "LOOK_UP"}, "lookup_entity must be one of COMPANY, CONTACT"),
+    ({"entity": "lead", "label": "Ref", "field_type": "LOOK_UP"}, "field_type for a lead field must be one of"),
     ({"entity": "lead", "label": "Site", "field_type": "URL", "filterable": True}, "filterable cannot be set"),
     ({"entity": "lead", "label": "Hot", "field_type": "CHECKBOX", "sortable": True}, "sortable cannot be set"),
     ({"entity": "task", "label": "Grade", "field_type": "PICK_LIST", "options": ["A"], "sortable": True},
      "sortable cannot be set for 'Grade' \\(PICK_LIST\\) on task"),
-    ({"entity": "meeting", "label": "Ref", "field_type": "TEXT_FIELD", "max_length": 20}, "min_length and max_length are only"),
-    ({"entity": "lead", "label": "Ref", "field_type": "NUMBER", "regex": "EMAIL"}, "regex is only for custom TEXT_FIELD"),
-    ({"entity": "lead", "label": "Ref", "field_type": "TEXT_FIELD", "regex": "aadhaar"}, "regex must be one of NONE, PAN_CARD"),
-    ({"entity": "lead", "label": "PAN", "field_type": "TEXT_FIELD", "regex": "PAN_CARD", "max_length": 12},
-     "the PAN_CARD regex fixes the length at 10 to 10"),
-    ({"entity": "lead", "label": "Ref", "field_type": "TEXT_FIELD", "max_length": 300}, "must be at most 255; got 300"),
-    ({"entity": "lead", "label": "Ref", "field_type": "NUMBER", "max_length": 0}, "max_length must be more than 0"),
-    ({"entity": "lead", "label": "Ref", "field_type": "TEXT_FIELD", "min_length": 9, "max_length": 5},
-     r"min_length \(9\) must not be more than max_length \(5\)"),
-    ({"entity": "lead", "label": "Ref", "field_type": "TEXT_FIELD", "min_length": -1}, "whole number, 0 or more"),
-    ({"entity": "lead", "label": "Ref", "field_type": "TEXT_FIELD", "visible_on_deal": True},
-     "visible_on_deal is only for custom product fields"),
-    ({"entity": "company", "label": "PAN", "field_type": "TEXT_FIELD", "regex": "PAN_CARD"},
-     "Kylas saves a company field's regex only when the field is changed"),
+    ({"entity": "lead", "label": "Ref", "field_type": "TEXT_FIELD", "description": "x" * 2551},
+     "description must be at most 2550 characters"),
+    ({"entity": "lead", "label": "PAN", "field_type": "TEXT_FIELD", "regex": "PAN_CARD"},
+     "field.create does not set regex; it takes only entity, label, field_type"),
+    ({"entity": "lead", "label": "Ref", "field_type": "TEXT_FIELD", "min_length": 2, "max_length": 20},
+     "field.create does not set max_length, min_length"),
+    ({"entity": "product", "label": "Grade", "field_type": "NUMBER", "visible_on_deal": True},
+     "field.create does not set visible_on_deal"),
+    ({"entity": "lead", "label": "Ref", "field_type": "LOOK_UP", "lookup_entity": "CONTACT"},
+     "field.create does not set lookup_entity"),
+    ({"entity": "lead", "label": "Ref", "field_type": "TEXT_FIELD", "required": True},
+     "field.create does not set required"),
 ])
 async def test_create_refuses_what_the_field_form_would_refuse_before_calling_kylas(payload, message):
     patcher, calls = _kylas({})
@@ -261,10 +234,11 @@ async def test_update_keeps_a_lead_fields_other_settings():
     })
     with patcher:
         result = await update_field_logic({"entity": "lead", "field": "cfGst", "new_label": "GSTIN",
-                                           "max_length": 20})
+                                           "description": "Tax number"})
 
     body = calls[2][2]
-    assert (body["displayName"], body["min"], body["max"], body["regex"]) == ("GSTIN", 5, 20, None)
+    assert (body["displayName"], body["description"]) == ("GSTIN", "Tax number")
+    assert (body["min"], body["max"], body["regex"]) == (5, 15, None)  # sent back as they were
     assert (body["required"], body["important"]) == (True, True)
     assert body["colorConfiguration"] == [{"color": "red"}]
     assert body["maskConfiguration"] == {"enabled": True, "profileIds": [4]}
@@ -272,23 +246,13 @@ async def test_update_keeps_a_lead_fields_other_settings():
 
 
 @pytest.mark.asyncio
-async def test_update_to_a_fixed_length_regex_sets_its_lengths_and_then_locks_them():
-    pan = {**LEAD_GST, "regex": "^[A-Z]{5}[0-9]{4}[A-Z]{1}$", "min": 10, "max": 10}
-    patcher, calls = _kylas({
-        ("GET", "/v1/entities/lead/fields"): (200, [LEAD_GST]),
-        ("GET", "/v1/fields/60"): (200, {"field": LEAD_GST}),
-        ("PUT", "/v1/entities/lead/fields/60"): (200, pan),
-    })
-    with patcher:
-        await update_field_logic({"entity": "lead", "field": "GST", "regex": "PAN_CARD"})
-    assert (calls[2][2]["regex"], calls[2][2]["min"], calls[2][2]["max"]) == ("^[A-Z]{5}[0-9]{4}[A-Z]{1}$", 10, 10)
-
-    patcher, _ = _kylas({
-        ("GET", "/v1/entities/lead/fields"): (200, [pan]),
-        ("GET", "/v1/fields/60"): (200, {"field": pan}),
-    })
-    with patcher, pytest.raises(ValueError, match="the PAN_CARD regex fixes the length"):
-        await update_field_logic({"entity": "lead", "field": "GST", "max_length": 12})
+@pytest.mark.parametrize("extra", [{"regex": "PAN_CARD"}, {"max_length": 12}, {"visible_on_quotation": True},
+                                   {"required": True}])
+async def test_update_refuses_settings_it_does_not_take_before_calling_kylas(extra):
+    patcher, calls = _kylas({})
+    with patcher, pytest.raises(ValueError, match=f"field.update does not set {next(iter(extra))}"):
+        await update_field_logic({"entity": "lead", "field": "GST", "new_label": "GSTIN", **extra})
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -327,20 +291,6 @@ async def test_update_of_a_standard_lead_picklist_keeps_it_standard_in_the_answe
                                         {"id": None, "name": None, "displayName": "Walk-in"}]
     assert "min" not in calls[2][2] and "regex" not in calls[2][2]
     assert (result["name"], result["standard"], result["options"]) == ("source", True, ["Web", "Walk-in"])
-
-
-@pytest.mark.asyncio
-async def test_update_with_the_regex_it_already_has_writes_nothing():
-    pan = {**LEAD_GST, "regex": "^[A-Z]{5}[0-9]{4}[A-Z]{1}$", "min": 10, "max": 10}
-    patcher, calls = _kylas({
-        ("GET", "/v1/entities/lead/fields"): (200, [pan]),
-        ("GET", "/v1/fields/60"): (200, {"field": pan}),
-    })
-    with patcher:
-        result = await update_field_logic({"entity": "lead", "field": "GST", "regex": "pan_card"})
-
-    assert [c[0] for c in calls] == ["GET", "GET"]
-    assert result["added_options"] == []
 
 
 @pytest.mark.asyncio
@@ -471,14 +421,13 @@ async def test_build_payload_gives_each_field_id_its_own_schema():
     active = json.loads(await build_payload("field.set_active"))
 
     assert create["schema"]["required"] == ["entity", "label", "field_type"]
-    assert {"regex", "min_length", "max_length", "visible_on_deal"} <= set(create["schema"]["properties"])
-    assert "important" not in create["schema"]["properties"]
-    assert "required" not in create["schema"]["properties"] and "required" not in update["schema"]["properties"]
+    assert set(create["schema"]["properties"]) == {"entity", "label", "field_type", "options", "description",
+                                                   "filterable", "sortable"}
     assert "quotation" in create["schema"]["properties"]["entity"]["enum"]
-    assert "LOOK_UP" in create["schema"]["properties"]["field_type"]["enum"]
-    assert "options" in create["schema"]["properties"]
+    assert "LOOK_UP" not in create["schema"]["properties"]["field_type"]["enum"]
     assert update["schema"]["required"] == ["entity", "field"]
-    assert "add_options" in update["schema"]["properties"]
+    assert set(update["schema"]["properties"]) == {"entity", "field", "new_label", "description", "filterable",
+                                                   "sortable", "add_options"}
     assert active["schema"]["required"] == ["entity", "field", "active"]
     assert create["read_only"] is False and active["read_only"] is False
 

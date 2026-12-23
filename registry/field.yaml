@@ -19,24 +19,17 @@
     field_type: TEXT_FIELD (single-line text), PARAGRAPH_TEXT (multi-line
     text), NUMBER, PICK_LIST (one choice), CHECKBOX (yes/no), DATE_PICKER,
     DATETIME_PICKER or URL; MULTI_PICKLIST (several choices) and FILE on
-    lead, contact, deal and company only; LOOK_UP on lead only, with
-    lookup_entity COMPANY or CONTACT. If the user has not said what type of
-    field they want, ASK them (offer these types in plain words); never pick
-    one yourself. options: the option labels, required for PICK_LIST and
-    MULTI_PICKLIST (at most 100; repeats are dropped and listed in
-    "skipped_options"). Settings, each only where Kylas's field form shows
-    it: filterable (not PARAGRAPH_TEXT or URL); sortable (TEXT_FIELD,
-    NUMBER, DATE_PICKER, DATETIME_PICKER, PICK_LIST; PICK_LIST not on task,
-    product, meeting, call_log or quotation); min_length and max_length
-    (TEXT_FIELD up to 255, NUMBER up to 15 digits, PARAGRAPH_TEXT up to 2550;
-    not on meeting, call_log or quotation); regex (TEXT_FIELD only, not on
-    meeting, call_log or quotation): PAN_CARD, EMAIL, DRIVER_LICENCE,
-    VOTING_CARD or PASSPORT, which set their own length, so leave
-    min_length/max_length out; on company, Kylas keeps a regex only when the
-    field is changed, so create it first, then set regex with field.update;
-    visible_on_deal and visible_on_quotation
-    (product only). Required is not set here: a new field is not
-    required. If a field with this label or name already exists the
+    lead, contact, deal and company only. If the user has not said what type
+    of field they want, ASK them (offer these types in plain words); never
+    pick one yourself. description: optional, at most 2550 characters.
+    options: the option labels, required for PICK_LIST and MULTI_PICKLIST
+    (each at most 255 characters with a letter or digit; at most 100;
+    repeats are dropped and listed in "skipped_options"). filterable: not on
+    PARAGRAPH_TEXT or URL. sortable: TEXT_FIELD, NUMBER, DATE_PICKER,
+    DATETIME_PICKER and PICK_LIST only, and PICK_LIST not on task, product,
+    meeting, call_log or quotation. Nothing else is set here (required,
+    length, regex and the rest keep Kylas's defaults); any other key is
+    refused. If a field with this label or name already exists the
     answer is error ALREADY_EXISTS with error.existing {id, name, label,
     type, standard, active}: use that field (change it with field.update),
     do not create another. Returns {"entity", "id", "name"?, "label",
@@ -50,16 +43,16 @@
   method: PUT
   path: /v1/{entity}/fields/{id}
   dynamic_fields: false
-  description: "Change a field (custom or standard): label, description, filterable, sortable, length, regex or product visibility, or add picklist options."
+  description: "Change a field (custom or standard): label, description, filterable or sortable, or add picklist options."
   usage_notes: >
     entity: as for field.create. field: the field's current label or name
     (standard fields too, e.g. "Source"). Give only what changes: new_label,
-    description, filterable, sortable, min_length, max_length,
-    regex (NONE removes it), visible_on_deal, visible_on_quotation,
-    add_options (option labels to add to a picklist). Each setting is
-    allowed only where field.create allows it, and some standard fields
-    keep theirs fixed; the error says which. Required is not changed
-    here. Existing options are always
+    description, filterable, sortable, add_options (option labels to add to
+    a picklist). filterable and sortable are allowed only where
+    field.create allows them, and some standard fields keep theirs fixed;
+    the error says which. Everything else on the field (required, length,
+    regex and the rest) is sent back as it is; any other key is refused.
+    Existing options are always
     kept; labels already there, turned-off ones included, are skipped and
     listed in "skipped_options". Options cannot be renamed, removed or
     turned off here, and some standard picklists (country, currency,
