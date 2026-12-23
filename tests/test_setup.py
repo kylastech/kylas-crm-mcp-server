@@ -85,8 +85,8 @@ ON_AND_OFF = [
     ("task", "task", "/v1/entities/task/fields"),
     ("contact", "contact", "/v1/entities/contact/fields"),
     ("meeting", "meeting", "/v1/meetings/fields"),
-    ("call logs", "call_log", "/v1/call-logs/fields"),
-    ("Quotations", "quotation", "/v1/quotations/fields"),
+    ("call_log", "call_log", "/v1/call-logs/fields"),
+    ("Quotation", "quotation", "/v1/quotations/fields"),
 ])
 async def test_each_entity_is_read_from_its_own_service_active_only(entity, key, path):
     with _fields_answer(ON_AND_OFF) as call:

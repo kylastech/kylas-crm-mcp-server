@@ -95,14 +95,6 @@ _ENTITIES: Dict[str, Dict[str, str]] = {
     },
 }
 
-_ENTITY_ALIASES = {
-    "leads": "lead", "contacts": "contact", "tasks": "task", "deals": "deal",
-    "companies": "company", "products": "product", "meetings": "meeting",
-    "quotations": "quotation", "quote": "quotation", "quotes": "quotation",
-    "call": "call_log", "calls": "call_log", "call log": "call_log",
-    "call logs": "call_log", "call-logs": "call_log", "call_logs": "call_log",
-}
-
 # The custom field types Kylas's field form offers, in plain words for asking.
 _TYPES = {
     "TEXT_FIELD": "single-line text",
@@ -119,14 +111,14 @@ _TYPES = {
 _MULTI_AND_FILE_ENTITIES = ("lead", "contact", "deal", "company")
 _PICKLIST_TYPES = ("PICK_LIST", "MULTI_PICKLIST")
 
-# Which settings the form shows or locks.
+# Where Kylas's field form (sd-ui FieldStepTwo) lets filterable and sortable be set.
 _NOT_FILTERABLE_TYPES = ("PARAGRAPH_TEXT", "URL", "GPS_COORDINATES")
 _SORTABLE_TYPES = ("PICK_LIST", "NUMBER", "DATE_PICKER", "TIME_PICKER", "DATETIME_PICKER",
                    "AUTO_INCREMENT", "TEXT_FIELD", "MONEY", "DISCOUNT")
 _NO_SORTABLE_PICKLIST = ("task", "product", "meeting", "call_log", "quotation")
-# Custom fields whose length and regex Kylas keeps (sent back unchanged on an update).
-_NO_LENGTH_ENTITIES = ("meeting", "call_log", "quotation")
-_LENGTH_TYPES = ("TEXT_FIELD", "NUMBER", "PARAGRAPH_TEXT")
+# Standard fields whose filterable and sortable the form keeps as they are: a
+# deal's product-line fields (price, quantity, discount, units) and
+# part-payment fields, and a company's address and timezone.
 _DEAL_LOCKED = {"price", "quantity", "discount", "units", "paymentName", "amount", "dueDate",
                 "status", "statusChangedAt", "partPayments"}
 _COMPANY_LOCKED = {"address", "timezone"}
@@ -137,6 +129,12 @@ _QUOTATION_NOT_SORTABLE = {"quantity", "price", "discount", "tax", "totalAmount"
                            "billingState", "billingCountry", "billingPinCode", "shippingAddress", "shippingCity",
                            "shippingState", "shippingCountry", "shippingPinCode", "updatedAt",
                            "approvalStateChangedAt"}
+# Meeting, call log and quotation fields have no length or regex. On the other
+# entities a custom text, number or paragraph field has them, and an update,
+# which replaces the whole field, sends them back as they are.
+_NO_LENGTH_ENTITIES = ("meeting", "call_log", "quotation")
+_LENGTH_TYPES = ("TEXT_FIELD", "NUMBER", "PARAGRAPH_TEXT")
+# Kylas's own system picklists, which take no new options (sd-ui readOnlyPicklist).
 _READ_ONLY_PICKLISTS = {"COUNTRY", "CURRENCY", "DATE_FORMAT", "LANG", "MONEY_FORMAT", "NUMBER_FORMAT",
                         "TIMEZONE", "reminder"}
 _MAX_LABEL = 50
@@ -150,8 +148,7 @@ def _norm(text: Any) -> str:
 
 
 def _entity(value: Any) -> str:
-    key = " ".join(str(value or "").strip().lower().split())
-    key = _ENTITY_ALIASES.get(key, key)
+    key = str(value or "").strip().lower()
     if key not in _ENTITIES:
         raise ValueError(f"entity must be one of {', '.join(_ENTITIES)}; got {value!r}")
     return key
@@ -401,8 +398,6 @@ async def create_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
         "standard": False,
         "pickLists": None,
     }
-    if _regex_supported(entity, new_field):
-        body["regex"] = None
     if entity in ("lead", "contact"):
         body["important"] = False
     if entity == "product":

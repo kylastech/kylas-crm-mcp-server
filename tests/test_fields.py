@@ -69,7 +69,7 @@ async def test_create_sends_the_lead_body():
     })
     with patcher:
         result = await create_field_logic({
-            "entity": "Leads", "label": "  Visit   Type ", "field_type": "pick_list",
+            "entity": " Lead ", "label": "  Visit   Type ", "field_type": "pick_list",
             "options": ["Site", "Office", "site", " "], "filterable": "true",
         })
 
@@ -99,12 +99,12 @@ async def test_create_answers_already_exists_for_a_taken_label_or_name(label):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("entity, path, extra", [
-    ("product", "/v1/products/fields", {"visibleOnDeal": False, "visibleOnQuotation": False, "regex": None}),
-    ("call log", "/v1/call-logs/fields", {}),
-    ("meetings", "/v1/meetings/fields", {}),
-    ("quotes", "/v1/quotations/fields", {}),
-    ("task", "/v1/entities/task/fields", {"regex": None}),
-    ("companies", "/v1/companies/fields", {"regex": None}),
+    ("product", "/v1/products/fields", {"visibleOnDeal": False, "visibleOnQuotation": False}),
+    ("call_log", "/v1/call-logs/fields", {}),
+    ("meeting", "/v1/meetings/fields", {}),
+    ("quotation", "/v1/quotations/fields", {}),
+    ("task", "/v1/entities/task/fields", {}),
+    ("company", "/v1/companies/fields", {}),
 ])
 async def test_create_uses_each_entitys_own_path_and_body(entity, path, extra):
     patcher, calls = _kylas({
@@ -117,7 +117,7 @@ async def test_create_uses_each_entitys_own_path_and_body(entity, path, extra):
 
     body = calls[1][2]
     assert {k: body[k] for k in extra} == extra
-    assert ("regex" in body) == ("regex" in extra)
+    assert "regex" not in body and "min" not in body
     assert "important" not in body
     assert body["sortable"] is True
     assert result["name"] == "cfGstNumber"
@@ -141,6 +141,7 @@ async def test_create_a_quotation_picklist():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("payload, message", [
     ({"entity": "invoice", "label": "A", "field_type": "URL"}, "entity must be one of lead, contact"),
+    ({"entity": "leads", "label": "A", "field_type": "URL"}, "entity must be one of lead, contact.*got 'leads'"),
     ({"entity": "lead", "label": "Tier"}, r"field_type is missing\. Ask the user which type of lead field"),
     ({"entity": "lead", "label": "", "field_type": "URL"}, "label is required"),
     ({"entity": "lead", "label": "x" * 51, "field_type": "URL"}, "at most 50 characters; got 51"),
