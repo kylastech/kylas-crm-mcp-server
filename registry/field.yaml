@@ -55,8 +55,8 @@
     Existing options are always
     kept; labels already there, turned-off ones included, are skipped and
     listed in "skipped_options". Options cannot be renamed, removed or
-    turned off here, and some standard picklists (country, currency,
-    timezone, deal status, units, most company and meeting picklists) take
+    turned off here, and some standard picklists (lead requirement
+    currency, deal status, units, most company and meeting picklists) take
     no new options. A turned-off field must be turned on with
     field.set_active first. Returns the field as field.create does, plus
     "added_options".

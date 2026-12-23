@@ -116,27 +116,7 @@ _NOT_FILTERABLE_TYPES = ("PARAGRAPH_TEXT", "URL", "GPS_COORDINATES")
 _SORTABLE_TYPES = ("PICK_LIST", "NUMBER", "DATE_PICKER", "TIME_PICKER", "DATETIME_PICKER",
                    "AUTO_INCREMENT", "TEXT_FIELD", "MONEY", "DISCOUNT")
 _NO_SORTABLE_PICKLIST = ("task", "product", "meeting", "call_log", "quotation")
-# Standard fields whose filterable and sortable the form keeps as they are: a
-# deal's product-line fields (price, quantity, discount, units) and
-# part-payment fields, and a company's address and timezone.
-_DEAL_LOCKED = {"price", "quantity", "discount", "units", "paymentName", "amount", "dueDate",
-                "status", "statusChangedAt", "partPayments"}
-_COMPANY_LOCKED = {"address", "timezone"}
-_QUOTATION_NOT_FILTERABLE = {"quantity", "price", "discount", "tax", "units", "totalAmount", "description",
-                             "additionalInformation", "associatedDeal", "associatedCompany",
-                             "associatedContacts", "approvalStateChangedAt"}
-_QUOTATION_NOT_SORTABLE = {"quantity", "price", "discount", "tax", "totalAmount", "billingAddress", "billingCity",
-                           "billingState", "billingCountry", "billingPinCode", "shippingAddress", "shippingCity",
-                           "shippingState", "shippingCountry", "shippingPinCode", "updatedAt",
-                           "approvalStateChangedAt"}
-# Meeting, call log and quotation fields have no length or regex. On the other
-# entities a custom text, number or paragraph field has them, and an update,
-# which replaces the whole field, sends them back as they are.
-_NO_LENGTH_ENTITIES = ("meeting", "call_log", "quotation")
-_LENGTH_TYPES = ("TEXT_FIELD", "NUMBER", "PARAGRAPH_TEXT")
-# Kylas's own system picklists, which take no new options (sd-ui readOnlyPicklist).
-_READ_ONLY_PICKLISTS = {"COUNTRY", "CURRENCY", "DATE_FORMAT", "LANG", "MONEY_FORMAT", "NUMBER_FORMAT",
-                        "TIMEZONE", "reminder"}
+
 _MAX_LABEL = 50
 _MAX_OPTION = 255
 _MAX_NEW_OPTIONS = 100
@@ -240,44 +220,27 @@ def _new_options(values: Any, existing: List[str]) -> Tuple[List[str], List[str]
 # --- what the field form lets a user set on a field ----------------------------------
 
 def _filterable_lock(entity: str, field: Dict[str, Any]) -> bool:
-    field_type, name, standard = field.get("type"), field.get("name"), bool(field.get("standard"))
+    field_type, standard = field.get("type"), bool(field.get("standard"))
     return (field_type in _NOT_FILTERABLE_TYPES
-            or (entity == "company" and name in _COMPANY_LOCKED)
-            or (entity == "deal" and name in _DEAL_LOCKED)
             or (entity in ("meeting", "call_log") and standard)
-            or (entity == "task" and field_type == "ENTITY_LOOKUP")
-            or (entity == "quotation" and name in _QUOTATION_NOT_FILTERABLE))
+            or (entity == "task" and field_type == "ENTITY_LOOKUP"))
 
 
 def _sortable_lock(entity: str, field: Dict[str, Any]) -> bool:
-    field_type, name, standard = field.get("type"), field.get("name"), bool(field.get("standard"))
+    field_type, standard = field.get("type"), bool(field.get("standard"))
     return (field_type not in _SORTABLE_TYPES
             or (field_type == "PICK_LIST" and entity in _NO_SORTABLE_PICKLIST)
-            or (entity == "company" and name in _COMPANY_LOCKED)
-            or (entity == "deal" and name in _DEAL_LOCKED)
-            or (entity in ("meeting", "call_log") and standard)
-            or (entity == "quotation" and name in _QUOTATION_NOT_SORTABLE))
-
-
-def _length_supported(entity: str, field: Dict[str, Any]) -> bool:
-    return (not field.get("standard") and field.get("type") in _LENGTH_TYPES
-            and entity not in _NO_LENGTH_ENTITIES)
-
-
-def _regex_supported(entity: str, field: Dict[str, Any]) -> bool:
-    return not field.get("standard") and field.get("type") == "TEXT_FIELD" and entity not in _NO_LENGTH_ENTITIES
+            or (entity in ("meeting", "call_log") and standard))
 
 
 def _options_lock(entity: str, field: Dict[str, Any]) -> Optional[str]:
     field_type, name, standard = field.get("type"), field.get("name"), bool(field.get("standard"))
-    picklist = field.get("picklist") or {}
     if field_type not in _PICKLIST_TYPES:
         return f"add_options is only for picklist fields; this one is {field_type}"
     if ((entity == "lead" and name == "requirementCurrency")
             or (entity in ("deal", "quotation") and name == "units")
             or (entity == "deal" and name == "status")
             or (entity == "company" and standard and name not in ("numberOfEmployees", "businessType"))
-            or (picklist.get("systemDefault") and picklist.get("name") in _READ_ONLY_PICKLISTS)
             or (entity == "meeting" and standard)
             or (entity == "call_log" and standard and name != "callDisposition")
             or (entity == "quotation" and standard and name != "status")):
@@ -448,11 +411,10 @@ def _update_body(entity: str, field: Dict[str, Any], changes: Dict[str, Any], ne
             {"id": value.get("id"), "name": value.get("name"), "displayName": value.get("displayName")}
             for value in _options(field)
         ] + [{"id": None, "name": None, "displayName": option} for option in new_options]
-    if _length_supported(entity, field):
-        body["min"] = field.get("min")
-        body["max"] = field.get("max")
-    if _regex_supported(entity, field):
-        body["regex"] = field.get("regex")
+    if not field.get("standard"):
+        # The update replaces the whole field: a custom field's own length and
+        # regex go back as Kylas gave them, or they would be cleared.
+        body.update({key: field[key] for key in ("min", "max", "regex") if key in field})
     if entity in ("lead", "contact", "task"):
         body["important"] = bool(field.get("important"))
     if entity in ("lead", "contact"):

@@ -309,6 +309,30 @@ async def test_update_with_nothing_different_from_kylas_writes_nothing():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("entity, field, payload", [
+    ("deal", {"id": 3, "name": "price", "displayName": "Price", "type": "NUMBER", "standard": True}, {"filterable": True}),
+    ("company", {"id": 3, "name": "address", "displayName": "Address", "type": "TEXT_FIELD", "standard": True},
+     {"sortable": True}),
+    ("quotation", {"id": 3, "name": "totalAmount", "displayName": "Total", "type": "NUMBER", "standard": True},
+     {"sortable": True}),
+    ("lead", {"id": 3, "name": "country", "displayName": "Country", "type": "PICK_LIST", "standard": True,
+              "picklist": {"name": "COUNTRY", "systemDefault": True, "values": []}}, {"add_options": ["Atlantis"]}),
+])
+async def test_standard_fields_the_tool_does_not_lock_are_left_to_kylas(entity, field, payload):
+    from app.fields import _ENTITIES
+    field = {**field, "active": True}
+    detail = _ENTITIES[entity]["detail"].format(id=3)
+    patcher, calls = _kylas({
+        ("GET", _ENTITIES[entity]["fields"]): (200, [field]),
+        ("GET", detail): (200, {"field": field}),
+        ("PUT", _ENTITIES[entity]["update"].format(id=3)): (200, field),
+    })
+    with patcher:
+        await update_field_logic({"entity": entity, "field": field["displayName"], **payload})
+    assert [c[0] for c in calls] == ["GET", "GET", "PUT"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("entity, path, field, payload, message", [
     ("meeting", "/v1/meetings/fields/3",
      {"id": 3, "name": "title", "displayName": "Title", "type": "TEXT_FIELD", "standard": True, "active": True},
@@ -319,10 +343,6 @@ async def test_update_with_nothing_different_from_kylas_writes_nothing():
     ("company", "/v1/companies/fields/3",
      {"id": 3, "name": "industry", "displayName": "Industry", "type": "PICK_LIST", "standard": True, "active": True},
      {"add_options": ["Space"]}, "Kylas does not take new options"),
-    ("lead", "/v1/fields/3",
-     {"id": 3, "name": "country", "displayName": "Country", "type": "PICK_LIST", "standard": True, "active": True,
-      "picklist": {"name": "COUNTRY", "systemDefault": True, "values": []}},
-     {"add_options": ["Atlantis"]}, "Kylas does not take new options"),
     ("lead", "/v1/fields/3",
      {"id": 3, "name": "cfGst", "displayName": "GST", "type": "TEXT_FIELD", "standard": False, "active": True},
      {"add_options": ["A"]}, "add_options is only for picklist fields; this one is TEXT_FIELD"),
