@@ -28,6 +28,7 @@ buckets:
   - note
   - setup
   - field
+  - pipeline
   - _meta
 
 intents:

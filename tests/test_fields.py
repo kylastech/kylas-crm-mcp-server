@@ -3,13 +3,11 @@ per entity, duplicate labels, the field form's rules checked before calling
 Kylas, and the wiring through list_tool / build_payload / execute_request."""
 
 import json
-from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
 import pytest
 
+from app.config_write import AlreadyExistsError
 from app.fields import (
-    AlreadyExistsError,
     create_field_logic,
     set_field_active_logic,
     update_field_logic,
@@ -17,34 +15,7 @@ from app.fields import (
 from app import tools
 from app.resource_links import links_for
 from app.tools import build_payload, execute_request, list_tool
-
-
-def _kylas(routes):
-    """Patch app.fields.get_client with a fake Kylas answering routes
-    {(METHOD, path): (status, body)}; body None is an empty response.
-    Returns (patcher, calls) where calls lists (METHOD, path, json body)."""
-    calls = []
-
-    def answer(method):
-        def send(path, json=None):
-            calls.append((method, path, json))
-            status, body = routes[(method, path)]
-            content = b"" if body is None else _dumps(body)
-            return httpx.Response(status, content=content,
-                                  request=httpx.Request(method, f"https://api.kylas.io{path}"))
-        return send
-
-    client = MagicMock()
-    for method in ("GET", "POST", "PUT", "DELETE"):
-        setattr(client, method.lower(), AsyncMock(side_effect=answer(method)))
-    ctx = MagicMock()
-    ctx.__aenter__ = AsyncMock(return_value=client)
-    ctx.__aexit__ = AsyncMock(return_value=False)
-    return patch("app.fields.get_client", return_value=ctx), calls
-
-
-def _dumps(body):
-    return json.dumps(body).encode()
+from tests.fake_kylas import fake_kylas
 
 
 LEAD_FIELDS = [
@@ -63,7 +34,7 @@ async def test_create_sends_the_lead_body():
     created = {"id": 101, "displayName": "Visit Type", "type": "PICK_LIST", "filterable": True, "active": True,
                "pickLists": [{"id": 9, "name": "SITE", "displayName": "Site"},
                              {"id": 10, "name": "OFFICE", "displayName": "Office"}]}
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", "/v1/entities/lead/fields"): (200, LEAD_FIELDS),
         ("POST", "/v1/entities/lead/fields"): (200, created),
     })
@@ -89,7 +60,7 @@ async def test_create_sends_the_lead_body():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("label", ["budget range", "CFBUDGET", "Old Notes"])
 async def test_create_answers_already_exists_for_a_taken_label_or_name(label):
-    patcher, calls = _kylas({("GET", "/v1/entities/lead/fields"): (200, LEAD_FIELDS)})
+    patcher, calls = fake_kylas({("GET", "/v1/entities/lead/fields"): (200, LEAD_FIELDS)})
     with patcher, pytest.raises(AlreadyExistsError) as caught:
         await create_field_logic({"entity": "lead", "label": label, "field_type": "TEXT_FIELD"})
 
@@ -107,7 +78,7 @@ async def test_create_answers_already_exists_for_a_taken_label_or_name(label):
     ("company", "/v1/companies/fields", {}),
 ])
 async def test_create_uses_each_entitys_own_path_and_body(entity, path, extra):
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", path): (200, []),
         ("POST", path): (201, {"id": 7, "name": "cfGstNumber", "displayName": "GST Number", "type": "TEXT_FIELD"}),
     })
@@ -125,7 +96,7 @@ async def test_create_uses_each_entitys_own_path_and_body(entity, path, extra):
 
 @pytest.mark.asyncio
 async def test_create_a_quotation_picklist():
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", "/v1/quotations/fields"): (200, []),
         ("POST", "/v1/quotations/fields"): (201, {"id": 4, "type": "PICK_LIST",
                                                    "pickLists": [{"id": 1, "displayName": "Net 30"}]}),
@@ -172,7 +143,7 @@ async def test_create_a_quotation_picklist():
      "field.create does not set required"),
 ])
 async def test_create_refuses_what_the_field_form_would_refuse_before_calling_kylas(payload, message):
-    patcher, calls = _kylas({})
+    patcher, calls = fake_kylas({})
     with patcher, pytest.raises(ValueError, match=message):
         await create_field_logic(payload)
     assert calls == []
@@ -198,7 +169,7 @@ async def test_update_sends_every_existing_option_back_with_the_new_ones():
     updated = {**COMPANY_DETAIL["field"], "sortable": False, "picklist": {"picklistValues": [
         {"id": 31, "displayName": "SMB"}, {"id": 32, "displayName": "Retail", "disabled": True},
         {"id": 33, "displayName": "Enterprise"}]}}
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", "/v1/companies/fields"): (200, COMPANY_FIELDS),
         ("GET", "/v1/companies/fields/7"): (200, COMPANY_DETAIL),
         ("PUT", "/v1/companies/fields/7"): (200, updated),
@@ -227,7 +198,7 @@ LEAD_GST = {"id": 60, "name": "cfGst", "displayName": "GST", "type": "TEXT_FIELD
 
 @pytest.mark.asyncio
 async def test_update_keeps_a_lead_fields_other_settings():
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", "/v1/entities/lead/fields"): (200, [LEAD_GST]),
         ("GET", "/v1/fields/60"): (200, {"field": LEAD_GST, "fieldConfig": None}),
         ("PUT", "/v1/entities/lead/fields/60"): (200, {"id": 60, "displayName": "GSTIN", "type": "TEXT_FIELD",
@@ -250,7 +221,7 @@ async def test_update_keeps_a_lead_fields_other_settings():
 @pytest.mark.parametrize("extra", [{"regex": "PAN_CARD"}, {"max_length": 12}, {"visible_on_quotation": True},
                                    {"required": True}])
 async def test_update_refuses_settings_it_does_not_take_before_calling_kylas(extra):
-    patcher, calls = _kylas({})
+    patcher, calls = fake_kylas({})
     with patcher, pytest.raises(ValueError, match=f"field.update does not set {next(iter(extra))}"):
         await update_field_logic({"entity": "lead", "field": "GST", "new_label": "GSTIN", **extra})
     assert calls == []
@@ -260,7 +231,7 @@ async def test_update_refuses_settings_it_does_not_take_before_calling_kylas(ext
 async def test_update_sends_the_field_back_as_read_with_only_the_change():
     read = {**LEAD_GST, "futureSetting": {"mode": "strict"}, "lookupForEntity": None, "createdAt": "2026-01-01",
             "updatedBy": 4, "recordActions": {"update": True}, "picklist": None}
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", "/v1/entities/lead/fields"): (200, [LEAD_GST]),
         ("GET", "/v1/fields/60"): (200, {"field": read, "fieldConfig": {"x": 1}}),
         ("PUT", "/v1/entities/lead/fields/60"): (200, read),
@@ -281,7 +252,7 @@ async def test_a_product_update_takes_the_options_from_the_field_read_not_the_li
             "picklist": {"id": 2, "name": "GRADE", "values": [
                 {"id": 1, "name": "A", "displayName": "A", "disabled": False},
                 {"id": 3, "name": "OLD", "displayName": "Old", "disabled": True}]}}
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", "/v1/products/fields"): (200, [listed]),
         ("GET", "/v1/products/fields/5"): (200, {"fieldConfig": None, "field": read}),
         ("PUT", "/v1/products/fields/5"): (200, {**listed, "pickLists": [
@@ -307,7 +278,7 @@ async def test_rails_entities_read_options_from_picklist_values_without_a_wrappe
     field = {"id": 8, "name": "cfStage", "displayName": "Stage", "type": "PICK_LIST", "standard": False,
              "active": True, "picklist": {"id": 2, "displayName": "Stage", "picklistValues": [
                  {"id": 21, "name": "NEW", "displayName": "New", "systemDefault": False, "disabled": False}]}}
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", _ENTITIES[entity]["fields"]): (200, [field]),
         ("GET", detail_path): (200, field),
         ("PUT", _ENTITIES[entity]["update"].format(id=8)): (200, field),
@@ -323,7 +294,7 @@ async def test_rails_entities_read_options_from_picklist_values_without_a_wrappe
 async def test_update_of_a_standard_deal_field_sends_no_length_settings():
     field = {"id": 2, "name": "estimatedValue", "displayName": "Value", "type": "NUMBER", "standard": True,
              "active": True, "filterable": False, "min": 1, "max": 15}
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", "/v1/deals/fields"): (200, [field]),
         ("GET", "/v1/deals/fields/2"): (200, {"field": field, "fieldConfig": None}),
         ("PUT", "/v1/deals/fields/2"): (200, {**field, "filterable": True}),
@@ -340,7 +311,7 @@ async def test_update_of_a_standard_deal_field_sends_no_length_settings():
 async def test_update_of_a_standard_lead_picklist_keeps_it_standard_in_the_answer():
     source = {"id": 1, "name": "source", "displayName": "Source", "type": "PICK_LIST", "standard": True,
               "active": True, "picklist": {"values": [{"id": 5, "name": "WEB", "displayName": "Web"}]}}
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", "/v1/entities/lead/fields"): (200, [source]),
         ("GET", "/v1/fields/1"): (200, {"field": {k: v for k, v in source.items() if k != "name"}}),
         # sd-config's update answer has no name and no standard
@@ -359,7 +330,7 @@ async def test_update_of_a_standard_lead_picklist_keeps_it_standard_in_the_answe
 
 @pytest.mark.asyncio
 async def test_update_with_nothing_different_from_kylas_writes_nothing():
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", "/v1/companies/fields"): (200, COMPANY_FIELDS),
         ("GET", "/v1/companies/fields/7"): (200, COMPANY_DETAIL),
     })
@@ -385,7 +356,7 @@ async def test_standard_fields_the_tool_does_not_lock_are_left_to_kylas(entity, 
     from app.fields import _ENTITIES
     field = {**field, "active": True}
     detail = _ENTITIES[entity]["detail"].format(id=3)
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", _ENTITIES[entity]["fields"]): (200, [field]),
         ("GET", detail): (200, {"field": field}),
         ("PUT", _ENTITIES[entity]["update"].format(id=3)): (200, field),
@@ -415,7 +386,7 @@ async def test_standard_fields_the_tool_does_not_lock_are_left_to_kylas(entity, 
 ])
 async def test_update_refuses_settings_the_field_form_locks(entity, path, field, payload, message):
     from app.fields import _ENTITIES
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", _ENTITIES[entity]["fields"]): (200, [field]),
         ("GET", path): (200, {"field": field, "fieldConfig": None}),
     })
@@ -432,7 +403,7 @@ async def test_update_refuses_settings_the_field_form_locks(entity, path, field,
     ({"entity": "lead", "field": "Source", "new_label": "budget range"}, "Another lead field is already labelled"),
 ])
 async def test_update_refuses_bad_requests_before_writing(payload, message):
-    patcher, calls = _kylas({("GET", "/v1/entities/lead/fields"): (200, LEAD_FIELDS)})
+    patcher, calls = fake_kylas({("GET", "/v1/entities/lead/fields"): (200, LEAD_FIELDS)})
     with patcher, pytest.raises(ValueError, match=message):
         await update_field_logic(payload)
     assert all(c[0] == "GET" for c in calls)
@@ -487,7 +458,7 @@ def _stage_routes(entity, field, more=None):
 async def test_option_changes_use_each_options_own_call_in_order(entity):
     rename, status, delete = _OPTION_CALLS[entity]
     field = _stage_field()
-    patcher, calls = _kylas(_stage_routes(
+    patcher, calls = fake_kylas(_stage_routes(
         entity, field,
         {("PUT", rename.format(v=21)): (200, {"id": 21}),
            ("PUT", status.format(v=22, a="enable")): (200, True),
@@ -516,7 +487,7 @@ async def test_option_changes_run_after_the_field_is_saved():
     field = _stage_field(sortable=False)
     saved = {**field, "filterable": True, "picklist": {"id": 2, "values": [
         *field["picklist"]["values"], {"id": 25, "name": "WON", "displayName": "Won", "disabled": False}]}}
-    patcher, calls = _kylas(_stage_routes(
+    patcher, calls = fake_kylas(_stage_routes(
         "deal", field,
         {("PUT", "/v1/deals/fields/8"): (200, saved),
            ("PUT", "/v1/deals/picklists/picklist-values/21"): (200, {"id": 21})}))
@@ -537,7 +508,7 @@ async def test_option_changes_run_after_the_field_is_saved():
 async def test_lead_option_delete_sends_the_option_name_encoded():
     field = _stage_field()
     field["picklist"]["values"][3]["name"] = "GONE & DONE"
-    patcher, calls = _kylas(_stage_routes(
+    patcher, calls = fake_kylas(_stage_routes(
         "lead", field, {("DELETE", "/v1/leads/picklists/cfStage?id=24&value=GONE%20%26%20DONE"): (200, None)}))
     with patcher:
         await update_field_logic({"entity": "lead", "field": "Stage", "delete_options": ["Gone"]})
@@ -563,7 +534,7 @@ async def test_lead_option_delete_sends_the_option_name_encoded():
      "At least one option of 'Stage' must stay on"),
 ])
 async def test_option_changes_are_checked_before_anything_is_sent(field, payload, message):
-    patcher, calls = _kylas(_stage_routes("deal", field))
+    patcher, calls = fake_kylas(_stage_routes("deal", field))
     with patcher, pytest.raises(ValueError) as error:
         await update_field_logic({"entity": "deal", "field": "Stage", **payload})
     assert message in str(error.value)
@@ -577,7 +548,7 @@ async def test_a_new_option_lets_the_last_one_on_be_turned_off():
         *field["picklist"]["values"], {"id": 25, "name": "WON", "displayName": "Won", "disabled": False}]}}
     routes = {("PUT", "/v1/deals/fields/8"): (200, saved)}
     routes.update({("PUT", f"/v1/deals/picklists/picklist-values/{v}/disable"): (200, True) for v in (21, 23, 24)})
-    patcher, calls = _kylas(_stage_routes("deal", field, routes))
+    patcher, calls = fake_kylas(_stage_routes("deal", field, routes))
     with patcher:
         result = await update_field_logic({"entity": "deal", "field": "Stage", "add_options": ["Won"],
                                            "disable_options": ["New", "Lost", "Gone"]})
@@ -588,7 +559,7 @@ async def test_a_new_option_lets_the_last_one_on_be_turned_off():
 async def test_options_already_as_asked_are_skipped_without_a_call():
     field = _stage_field()
     field["picklist"]["values"][0]["displayName"] = "Fresh"  # renamed by an earlier run
-    patcher, calls = _kylas(_stage_routes("deal", field))
+    patcher, calls = fake_kylas(_stage_routes("deal", field))
     with patcher:
         result = await update_field_logic({
             "entity": "deal", "field": "Stage", "rename_options": [{"from": "New", "to": "Fresh"}],
@@ -603,7 +574,7 @@ async def test_a_failed_option_call_says_what_was_already_done():
     from app.client import KylasAPIError
     field = _stage_field()
     refusal = {"code": "011007", "message": "Picklist value is associated with deals"}
-    patcher, calls = _kylas(_stage_routes(
+    patcher, calls = fake_kylas(_stage_routes(
         "deal", field,
         {("PUT", "/v1/deals/fields/8"): (200, field),
            ("PUT", "/v1/deals/picklists/picklist-values/21"): (200, {"id": 21}),
@@ -635,7 +606,7 @@ async def test_a_failed_option_call_says_what_was_already_done():
     ("quotation", "/v1/quotations/fields", "/v1/quotations/fields/55/deactivate"),
 ])
 async def test_set_active_uses_each_entitys_status_path(entity, fields_path, status_path):
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", fields_path): (200, LEAD_FIELDS),
         ("PUT", status_path): (200, None),
     })
@@ -649,7 +620,7 @@ async def test_set_active_uses_each_entitys_status_path(entity, fields_path, sta
 
 @pytest.mark.asyncio
 async def test_set_active_turns_a_field_on_and_skips_one_already_in_that_state():
-    patcher, calls = _kylas({
+    patcher, calls = fake_kylas({
         ("GET", "/v1/entities/lead/fields"): (200, LEAD_FIELDS),
         ("PUT", "/v1/entities/56/activate-lead-field"): (200, None),
     })
@@ -664,7 +635,7 @@ async def test_set_active_turns_a_field_on_and_skips_one_already_in_that_state()
 
 @pytest.mark.asyncio
 async def test_set_active_refuses_standard_fields_and_a_missing_flag():
-    patcher, _ = _kylas({("GET", "/v1/entities/lead/fields"): (200, LEAD_FIELDS)})
+    patcher, _ = fake_kylas({("GET", "/v1/entities/lead/fields"): (200, LEAD_FIELDS)})
     with patcher:
         with pytest.raises(ValueError, match="'Source' is a standard field"):
             await set_field_active_logic({"entity": "lead", "field": "Source", "active": False})
@@ -702,7 +673,7 @@ async def test_build_payload_gives_each_field_id_its_own_schema():
 
 @pytest.mark.asyncio
 async def test_execute_request_returns_the_created_field():
-    patcher, _ = _kylas({
+    patcher, _ = fake_kylas({
         ("GET", "/v1/deals/fields"): (200, []),
         ("POST", "/v1/deals/fields"): (200, {"id": 5, "name": "cfLossNote", "displayName": "Loss Note",
                                               "type": "PARAGRAPH_TEXT", "active": True}),
@@ -717,7 +688,7 @@ async def test_execute_request_returns_the_created_field():
 
 @pytest.mark.asyncio
 async def test_execute_request_answers_already_exists_with_the_existing_field():
-    patcher, _ = _kylas({("GET", "/v1/entities/lead/fields"): (200, LEAD_FIELDS)})
+    patcher, _ = fake_kylas({("GET", "/v1/entities/lead/fields"): (200, LEAD_FIELDS)})
     with patcher:
         result = json.loads(await execute_request("field.create", {
             "entity": "lead", "label": "Budget Range", "field_type": "PICK_LIST", "options": ["A"]}))
@@ -730,7 +701,7 @@ async def test_execute_request_answers_already_exists_with_the_existing_field():
 
 @pytest.mark.asyncio
 async def test_execute_request_passes_a_kylas_refusal_through_with_its_body():
-    patcher, _ = _kylas({
+    patcher, _ = fake_kylas({
         ("GET", "/v1/deals/fields"): (200, []),
         ("POST", "/v1/deals/fields"): (400, {"code": "01001018", "message": "Uhoh! field name already exists"}),
     })

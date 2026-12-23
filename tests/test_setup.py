@@ -38,7 +38,7 @@ LEAD_FIELDS = [
 
 def _fields_answer(fields):
     """Patch the one Kylas call setup.fields makes (through app.fields) to answer `fields`."""
-    return patch("app.fields._call", new=AsyncMock(return_value=fields))
+    return patch("app.fields.call", new=AsyncMock(return_value=fields))
 
 
 @pytest.mark.asyncio

@@ -27,20 +27,9 @@ from urllib.parse import quote
 
 from typing_extensions import TypedDict  # pydantic needs this one before Python 3.12
 
-from app.client import KylasAPIError, get_client, handle_api_response
+from app.client import KylasAPIError
+from app.config_write import WRITE_HINTS, AlreadyExistsError, call, flag, norm, only
 from app.server import mcp
-
-
-class AlreadyExistsError(Exception):
-    """A create found one with the same name; "existing" says which."""
-
-    def __init__(self, message: str, existing: Dict[str, Any]):
-        super().__init__(message)
-        self.message = message
-        self.existing = existing
-
-    def to_dict(self) -> Dict[str, Any]:
-        return {"code": "ALREADY_EXISTS", "message": self.message, "existing": self.existing}
 
 
 # fields: list (GET) and create (POST); detail: GET; update: PUT;
@@ -184,10 +173,6 @@ _MAX_NEW_OPTIONS = 100
 _MAX_DESCRIPTION = 2550
 
 
-def _norm(text: Any) -> str:
-    return " ".join(str(text or "").split()).casefold()
-
-
 def _entity(value: Any) -> str:
     key = str(value or "").strip().lower()
     if key not in _ENTITIES:
@@ -233,23 +218,6 @@ def _description(value: Any) -> Optional[str]:
     return text or None
 
 
-def _only(payload: Dict[str, Any], allowed: Tuple[str, ...], endpoint: str) -> None:
-    """Refuse a setting this id does not take, rather than drop it unseen."""
-    extra = sorted(key for key, value in payload.items() if key not in allowed and value is not None)
-    if extra:
-        raise ValueError(f"{endpoint} does not set {', '.join(extra)}; it takes only {', '.join(allowed)}")
-
-
-def _flag(payload: Dict[str, Any], key: str) -> Optional[bool]:
-    value = payload.get(key)
-    if value is None or isinstance(value, bool):
-        return value
-    text = str(value).strip().lower()
-    if text in ("true", "false"):
-        return text == "true"
-    raise ValueError(f"{key} must be true or false; got {value!r}")
-
-
 def _option_label(text: str) -> str:
     if len(text) > _MAX_OPTION:
         raise ValueError(f"option {text[:40]!r}... must be at most {_MAX_OPTION} characters")
@@ -269,12 +237,12 @@ def _labels(values: Any, key: str) -> List[str]:
 
 def _new_options(values: Any, existing: List[str]) -> Tuple[List[str], List[str]]:
     """(labels to add, labels skipped because they are already there or repeated)."""
-    seen = {_norm(label) for label in existing}
+    seen = {norm(label) for label in existing}
     added: List[str] = []
     skipped: List[str] = []
     for text in _labels(values, "options"):
         _option_label(text)
-        key = _norm(text)
+        key = norm(text)
         if key in seen:
             skipped.append(text)
             continue
@@ -325,7 +293,7 @@ def _settings(entity: str, field: Dict[str, Any], payload: Dict[str, Any]) -> Di
     out: Dict[str, Any] = {}
 
     for key, locked in (("filterable", _filterable_lock), ("sortable", _sortable_lock)):
-        value = _flag(payload, key)
+        value = flag(payload, key)
         if value is None or value == bool(field.get(key)):
             continue
         if locked(entity, field):
@@ -370,18 +338,9 @@ def _summary(entity: str, field: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in result.items() if value is not None}
 
 
-async def _call(method: str, path: str, operation: str, body: Optional[Dict[str, Any]] = None) -> Any:
-    async with get_client() as client:
-        send = getattr(client, method.lower())
-        response = await (send(path) if body is None else send(path, json=body))
-        if response.is_success and not response.content.strip():
-            return {}  # activate/deactivate answer with an empty body
-        return await handle_api_response(response, operation)
-
-
 async def _list_fields(entity: str) -> List[Dict[str, Any]]:
     """Every field of the entity, standard and custom, on and off."""
-    data = await _call("GET", _ENTITIES[entity]["fields"], f"List {entity} fields")
+    data = await call("GET", _ENTITIES[entity]["fields"], f"List {entity} fields")
     if isinstance(data, dict):
         data = data.get("content", data.get("data", []))
     return [field for field in data or [] if isinstance(field, dict)]
@@ -395,12 +354,12 @@ async def entity_fields(entity: Any) -> Tuple[str, List[Dict[str, Any]]]:
 
 
 def _matching(fields: List[Dict[str, Any]], wanted: Any) -> List[Dict[str, Any]]:
-    key = _norm(wanted)
-    return [f for f in fields if key in (_norm(f.get("displayName")), _norm(f.get("name")))]
+    key = norm(wanted)
+    return [f for f in fields if key in (norm(f.get("displayName")), norm(f.get("name")))]
 
 
 def _pick_field(entity: str, fields: List[Dict[str, Any]], wanted: Any) -> Dict[str, Any]:
-    if not _norm(wanted):
+    if not norm(wanted):
         raise ValueError("field is required: the field's label or name")
     matches = _matching(fields, wanted)
     if len(matches) == 1:
@@ -423,7 +382,7 @@ _CREATE_KEYS = ("entity", "label", "field_type", "options", "description", "filt
 
 
 async def create_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
-    _only(payload, _CREATE_KEYS, "field.create")
+    only(payload, _CREATE_KEYS, "field.create")
     entity = _entity(payload.get("entity"))
     label = _label(payload.get("label"), "label")
     field_type = _field_type(entity, payload.get("field_type"))
@@ -461,7 +420,7 @@ async def create_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
             "Use it, or change it with field.update.",
             _existing(entity, taken[0]),
         )
-    created = await _call("POST", _ENTITIES[entity]["fields"], f"Create {entity} field", body)
+    created = await call("POST", _ENTITIES[entity]["fields"], f"Create {entity} field", body)
     result = _summary(entity, created if isinstance(created, dict) else {})
     if skipped:
         result["skipped_options"] = skipped
@@ -514,7 +473,7 @@ def _renames(values: Any) -> List[Tuple[str, str]]:
         raise ValueError(_RENAME_SHAPE)
     pairs = []
     for item in values:
-        if not isinstance(item, dict) or not _norm(item.get("from")) or not _norm(item.get("to")):
+        if not isinstance(item, dict) or not norm(item.get("from")) or not norm(item.get("to")):
             raise ValueError(f"{_RENAME_SHAPE}; got {item!r}")
         pairs.append((" ".join(str(item["from"]).split()), _option_label(" ".join(str(item["to"]).split()))))
     return pairs
@@ -542,10 +501,10 @@ def _option_steps(entity: str, field: Dict[str, Any], payload: Dict[str, Any],
         raise ValueError(f"Kylas did not return the picklist of {label!r}; read it with setup.fields and retry")
 
     options = _options(field)
-    by_label = {_norm(option.get("displayName")): option for option in options}
+    by_label = {norm(option.get("displayName")): option for option in options}
 
     def find(text: str, key: str) -> Dict[str, Any]:
-        option = by_label.get(_norm(text))
+        option = by_label.get(norm(text))
         if option is None:
             listed = ", ".join(f"{o.get('displayName')}{' (off)' if o.get('disabled') else ''}" for o in options)
             raise ValueError(f"{key}: {label!r} has no option {text!r}. Its options: {listed}")
@@ -556,9 +515,9 @@ def _option_steps(entity: str, field: Dict[str, Any], payload: Dict[str, Any],
     named: Dict[str, str] = {}
 
     def claim(text: str, key: str) -> None:
-        if _norm(text) in named:
-            raise ValueError(f"{text!r} is in both {named[_norm(text)]} and {key}; name each option once")
-        named[_norm(text)] = key
+        if norm(text) in named:
+            raise ValueError(f"{text!r} is in both {named[norm(text)]} and {key}; name each option once")
+        named[norm(text)] = key
 
     for text in _labels(payload.get("add_options"), "add_options"):
         claim(text, "add_options")
@@ -567,16 +526,16 @@ def _option_steps(entity: str, field: Dict[str, Any], payload: Dict[str, Any],
     skipped: List[str] = []
     for old, new in renames:
         claim(old, "rename_options")
-        if _norm(new) != _norm(old):
+        if norm(new) != norm(old):
             claim(new, "rename_options")
-        if _norm(old) not in by_label and _norm(new) in by_label:
+        if norm(old) not in by_label and norm(new) in by_label:
             skipped.append(old)  # renamed already, e.g. a re-run
             continue
         option = find(old, "rename_options")
         if new == option.get("displayName"):
             skipped.append(old)
             continue
-        other = by_label.get(_norm(new))
+        other = by_label.get(norm(new))
         if other is not None and other is not option:
             raise ValueError(f"rename_options: {label!r} already has an option {new!r}")
         steps.append(("rename", option, new))
@@ -624,11 +583,11 @@ async def _run_option_steps(entity: str, field: Dict[str, Any], steps: List[_Ste
                 body = ({"id": option.get("id"), "name": new} if entity in _RENAME_AS_NAME else
                         {"id": option.get("id"), "name": option.get("name"), "displayName": new,
                          "disabled": bool(option.get("disabled"))})
-                await _call("PUT", paths["rename"].format(**where), f"Rename {entity} option", body)
+                await call("PUT", paths["rename"].format(**where), f"Rename {entity} option", body)
             elif action == "delete":
-                await _call("DELETE", paths["delete"].format(**where), f"Delete {entity} option")
+                await call("DELETE", paths["delete"].format(**where), f"Delete {entity} option")
             else:
-                await _call("PUT", paths["status"].format(**where, action=action),
+                await call("PUT", paths["status"].format(**where, action=action),
                             f"{action.capitalize()} {entity} option")
         except KylasAPIError as error:
             done = (["the field's other changes were saved"] if saved else []) + [
@@ -663,7 +622,7 @@ _UPDATE_KEYS = ("new_label", "description", "filterable", "sortable", "add_optio
 
 
 async def update_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
-    _only(payload, ("entity", "field", *_UPDATE_KEYS), "field.update")
+    only(payload, ("entity", "field", *_UPDATE_KEYS), "field.update")
     entity = _entity(payload.get("entity"))
     if all(payload.get(key) is None for key in _UPDATE_KEYS):
         raise ValueError(f"Nothing to change: give at least one of {', '.join(_UPDATE_KEYS)}")
@@ -679,7 +638,7 @@ async def update_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     if new_label and any(f.get("id") != listed.get("id") for f in _matching(fields, new_label)):
         raise ValueError(f"Another {entity} field is already labelled or named {new_label!r}")
 
-    detail = await _call("GET", paths["detail"].format(id=listed["id"]), f"Read {entity} field")
+    detail = await call("GET", paths["detail"].format(id=listed["id"]), f"Read {entity} field")
     # Some detail answers leave out keys the list has (name, standard).
     field = {**listed, **(detail.get("field", detail) if isinstance(detail, dict) else {})}
     changes = _settings(entity, field, payload)
@@ -703,7 +662,7 @@ async def update_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     now = field
     if changes or added:
         body = _update_body(field, changes, added)
-        updated = await _call("PUT", paths["update"].format(id=listed["id"]), f"Update {entity} field", body)
+        updated = await call("PUT", paths["update"].format(id=listed["id"]), f"Update {entity} field", body)
         # Some update answers leave out name and standard: keep the field's own.
         # Their options, in whichever shape, replace the ones read before the update.
         answer = updated if isinstance(updated, dict) else {}
@@ -730,9 +689,9 @@ async def update_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def set_field_active_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
-    _only(payload, ("entity", "field", "active"), "field.set_active")
+    only(payload, ("entity", "field", "active"), "field.set_active")
     entity = _entity(payload.get("entity"))
-    active = _flag(payload, "active")
+    active = flag(payload, "active")
     if active is None:
         raise ValueError("active is required: true turns the field on, false turns it off")
     field = _pick_field(entity, await _list_fields(entity), payload.get("field"))
@@ -743,7 +702,7 @@ async def set_field_active_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     if bool(field.get("active", True)) == active:
         return {**result, "changed": False}
     action = "activate" if active else "deactivate"
-    await _call("PUT", _ENTITIES[entity]["status"].format(id=field["id"], action=action),
+    await call("PUT", _ENTITIES[entity]["status"].format(id=field["id"], action=action),
                 f"{action.capitalize()} {entity} field")
     result["active"] = active
     if not active:
@@ -756,7 +715,6 @@ async def set_field_active_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
 # Hidden tools: their parameters are the field.* input schemas
 # ---------------------------------------------------------------------------
 
-_WRITE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
 FieldEntity = Literal["lead", "contact", "task", "deal", "company", "product", "meeting", "call_log", "quotation"]
 _FieldType = Literal["TEXT_FIELD", "PARAGRAPH_TEXT", "NUMBER", "PICK_LIST", "MULTI_PICKLIST", "CHECKBOX",
                      "DATE_PICKER", "DATETIME_PICKER", "URL", "FILE"]
@@ -764,7 +722,7 @@ _FieldType = Literal["TEXT_FIELD", "PARAGRAPH_TEXT", "NUMBER", "PICK_LIST", "MUL
 OptionRename = TypedDict("OptionRename", {"from": str, "to": str})
 
 
-@mcp.tool(annotations=_WRITE)
+@mcp.tool(annotations=WRITE_HINTS)
 async def create_field(
     entity: FieldEntity,
     label: str,
@@ -781,7 +739,7 @@ async def create_field(
     }))
 
 
-@mcp.tool(annotations={**_WRITE, "destructiveHint": True, "idempotentHint": True})
+@mcp.tool(annotations={**WRITE_HINTS, "destructiveHint": True, "idempotentHint": True})
 async def update_field(
     entity: FieldEntity,
     field: str,
@@ -804,7 +762,7 @@ async def update_field(
     }))
 
 
-@mcp.tool(annotations={**_WRITE, "destructiveHint": True, "idempotentHint": True})
+@mcp.tool(annotations={**WRITE_HINTS, "destructiveHint": True, "idempotentHint": True})
 async def set_field_active(entity: FieldEntity, field: str, active: bool) -> str:
     """Turn a custom field on or off. See the field.set_active usage notes."""
     return json.dumps(await set_field_active_logic({"entity": entity, "field": field, "active": active}))
