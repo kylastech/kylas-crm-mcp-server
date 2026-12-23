@@ -28,6 +28,7 @@ from app.setup import (
 from app.config_write import AlreadyExistsError
 from app.fields import create_field_logic, set_field_active_logic, update_field_logic
 from app.pipelines import create_pipeline_logic, set_pipeline_active_logic, update_pipeline_logic
+from app.products import create_product_logic, update_product_logic
 from app.entities import (
     _build_call_log_search_json_rule,
     _build_company_search_json_rule,
@@ -1462,6 +1463,7 @@ for _name in (
     "setup_marketplace_apps", "setup_installed_apps", "setup_snapshot",
     "create_field", "update_field", "set_field_active",
     "create_pipeline", "update_pipeline", "set_pipeline_active",
+    "create_product", "update_product",
     "add_note", "cancel_meeting", "delete_meeting",
 ):
     _snapshot_original_tool_parameters(_name)
@@ -1504,6 +1506,8 @@ _REGISTRY_ID_TO_META_TOOL: Dict[str, str] = {
     "pipeline.create": "create_pipeline",
     "pipeline.update": "update_pipeline",
     "pipeline.set_active": "set_pipeline_active",
+    "product.create": "create_product",
+    "product.update": "update_product",
 }
 
 
@@ -1687,6 +1691,8 @@ _SETUP_WRITE_ROUTERS: Dict[str, Any] = {
     "pipeline.create": create_pipeline_logic,
     "pipeline.update": update_pipeline_logic,
     "pipeline.set_active": set_pipeline_active_logic,
+    "product.create": create_product_logic,
+    "product.update": update_product_logic,
 }
 
 

@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Literal, Optional, Tuple
 from typing_extensions import NotRequired, TypedDict  # pydantic needs these before Python 3.12
 
 from app.client import KylasAPIError
-from app.config_write import WRITE_HINTS, AlreadyExistsError, call, flag, norm, only
+from app.config_write import WRITE_HINTS, AlreadyExistsError, call, clearable, flag, norm, only, partial, text
 from app.server import mcp
 
 _ENTITY_TYPES = {"lead": "LEAD", "deal": "DEAL"}
@@ -55,25 +55,6 @@ def _entity(value: Any) -> str:
     return key
 
 
-def _text(value: Any, key: str, limits: Tuple[int, int]) -> str:
-    text = " ".join(str(value or "").split())
-    low, high = limits
-    if not low <= len(text) <= high:
-        raise ValueError(f"{key} must be {low} to {high} characters; got {text[:60]!r}")
-    return text
-
-
-def _description(value: Any, key: str) -> Optional[str]:
-    """A stage description; "" clears it (None)."""
-    text = str(value).strip()
-    if not text:
-        return None
-    low, high = _DESCRIPTION
-    if not low <= len(text) <= high:
-        raise ValueError(f"{key} must be {low} to {high} characters; got {len(text)}")
-    return text
-
-
 def _win(value: Any, key: str) -> int:
     try:
         number = None if isinstance(value, bool) else int(str(value).strip())
@@ -100,18 +81,18 @@ def _names(values: Any, key: str, limits: Optional[Tuple[int, int]] = None) -> L
         return []
     if not isinstance(values, list):
         raise ValueError(f"{key} must be a list of names")
-    return [_text(value, key, limits) if limits else " ".join(str(value or "").split()) for value in values]
+    return [text(value, key, limits) if limits else " ".join(str(value or "").split()) for value in values]
 
 
 def _new_stage(item: Dict[str, Any], key: str) -> Dict[str, Any]:
     stage: Dict[str, Any] = {
         "id": None,
-        "name": _text(item.get("name"), f"{key} name", _NAME),
+        "name": text(item.get("name"), f"{key} name", _NAME),
         "forecastingType": "OPEN",
         "winLikelihood": _win(item.get("win_likelihood"), f"{key} win_likelihood"),
     }
     if item.get("description") is not None:
-        stage["description"] = _description(item["description"], f"{key} description")
+        stage["description"] = clearable(item["description"], f"{key} description", _DESCRIPTION)
     return stage
 
 
@@ -216,14 +197,6 @@ def _reasons(current: List[str], add: List[str], remove: List[str], kind: str, l
     return after, skipped
 
 
-def _partial(error: Exception, done: str, step: str, fix: str) -> Exception:
-    """The error of a later step of a create, saying what was already made."""
-    message = f"{done}, but {step} failed: {getattr(error, 'message', error)}. {fix}"
-    if isinstance(error, KylasAPIError):
-        return KylasAPIError(message, error.status_code, error.response_body)
-    return ValueError(message)
-
-
 # --- pipeline.create / pipeline.update / pipeline.set_active -----------------------------
 
 _CREATE_KEYS = ("entity", "name", "stages", "lost_reasons", "unqualified_reasons", "activate")
@@ -257,7 +230,7 @@ def _created_body(pipeline: Dict[str, Any], wanted: List[Dict[str, Any]],
 async def create_pipeline_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     only(payload, _CREATE_KEYS, "pipeline.create")
     entity = _entity(payload.get("entity"))
-    name = _text(payload.get("name"), "name", _NAME)
+    name = text(payload.get("name"), "name", _NAME)
     wanted = [_new_stage(item, "stages") for item in _items(payload.get("stages"), "stages", _NEW_STAGE_KEYS)]
     if payload.get("stages") is not None and not wanted:
         raise ValueError("stages, when given, needs at least one open stage")
@@ -291,13 +264,13 @@ async def create_pipeline_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
             saved = await call("PUT", f"{_PIPELINES}/{pipeline.get('id')}", f"Update {entity} pipeline", body)
             pipeline = saved if isinstance(saved, dict) and saved.get("id") else body
     except (ValueError, KylasAPIError) as error:
-        raise _partial(error, f"{made}, turned off", "saving its stages and reasons",
+        raise partial(error, f"{made}, turned off", "saving its stages and reasons",
                        "Change it with pipeline.update, then turn it on with pipeline.set_active.") from error
     if activate:
         try:
             answer = await call("POST", f"{_PIPELINES}/{pipeline.get('id')}/activate", f"Activate {entity} pipeline")
         except KylasAPIError as error:
-            raise _partial(error, made, "turning it on", "Turn it on with pipeline.set_active.") from error
+            raise partial(error, made, "turning it on", "Turn it on with pipeline.set_active.") from error
         pipeline = answer if isinstance(answer, dict) and answer.get("id") else {**pipeline, "active": True}
     result = _summary(entity, pipeline)
     return {**result, "skipped_reasons": skipped} if skipped else result
@@ -328,22 +301,22 @@ def _edited_stages(pipeline: Dict[str, Any], edits: Dict[str, List[Any]], label:
     by_name = {norm(stage.get("name")): stage for stage in stages}
     named: Dict[str, str] = {}  # a stage is named once across update_stages and remove_stages
 
-    def stage_named(text: Any, key: str) -> Dict[str, Any]:
-        stage = by_name.get(norm(text))
+    def stage_named(wanted: Any, key: str) -> Dict[str, Any]:
+        stage = by_name.get(norm(wanted))
         if stage is None:
             listed = ", ".join(str(s.get("name")) for s in stages)
-            raise ValueError(f"{key}: {label} has no stage {text!r}. Its stages: {listed}")
-        if norm(text) in named:
-            raise ValueError(f"{text!r} is in both {named[norm(text)]} and {key}; name each stage once")
-        named[norm(text)] = key
+            raise ValueError(f"{key}: {label} has no stage {wanted!r}. Its stages: {listed}")
+        if norm(wanted) in named:
+            raise ValueError(f"{wanted!r} is in both {named[norm(wanted)]} and {key}; name each stage once")
+        named[norm(wanted)] = key
         return stage
 
     for change in edits["update"]:
         stage = stage_named(change["stage"], "update_stages")
         if change.get("name") is not None:
-            stage["name"] = _text(change["name"], "update_stages name", _NAME)
+            stage["name"] = text(change["name"], "update_stages name", _NAME)
         if change.get("description") is not None:
-            stage["description"] = _description(change["description"], "update_stages description")
+            stage["description"] = clearable(change["description"], "update_stages description", _DESCRIPTION)
         if change.get("win_likelihood") is not None:
             win = _win(change["win_likelihood"], "update_stages win_likelihood")
             if stage.get("forecastingType") != "OPEN" and win != stage.get("winLikelihood"):
@@ -351,10 +324,10 @@ def _edited_stages(pipeline: Dict[str, Any], edits: Dict[str, List[Any]], label:
                                  f"its win likelihood stays {stage.get('winLikelihood')}")
             stage["winLikelihood"] = win
     dropped = []
-    for text in edits["remove"]:
-        stage = stage_named(text, "remove_stages")
+    for wanted in edits["remove"]:
+        stage = stage_named(wanted, "remove_stages")
         if stage.get("forecastingType") != "OPEN":
-            raise ValueError(f"remove_stages: {text!r} is a closed stage; closed stages cannot be removed")
+            raise ValueError(f"remove_stages: {wanted!r} is a closed stage; closed stages cannot be removed")
         dropped.append(stage)
     if dropped and pipeline.get("active"):
         raise ValueError(f"{label} is on: Kylas does not let its stages be removed. Turn it off with "
@@ -378,7 +351,7 @@ async def update_pipeline_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     entity = _entity(payload.get("entity"))
     if all(payload.get(key) is None for key in _UPDATE_KEYS):
         raise ValueError(f"Nothing to change: give at least one of {', '.join(_UPDATE_KEYS)}")
-    new_name = _text(payload["new_name"], "new_name", _NAME) if payload.get("new_name") is not None else None
+    new_name = text(payload["new_name"], "new_name", _NAME) if payload.get("new_name") is not None else None
     edits = _stage_edits(payload)
     reasons = {kind: (_names(payload.get(f"add_{kind}_reasons"), f"add_{kind}_reasons", _REASON),
                       _names(payload.get(f"remove_{kind}_reasons"), f"remove_{kind}_reasons"))
@@ -418,7 +391,8 @@ async def set_pipeline_active_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     if bool(pipeline.get("active")) == active:
         return {**_summary(entity, pipeline), "changed": False}
     action = "activate" if active else "deactivate"
-    answer = await call("POST", f"{_PIPELINES}/{pipeline.get('id')}/{action}", f"{action.capitalize()} {entity} pipeline")
+    answer = await call("POST", f"{_PIPELINES}/{pipeline.get('id')}/{action}",
+                        f"{action.capitalize()} {entity} pipeline")
     now = answer if isinstance(answer, dict) and answer.get("id") else {**pipeline, "active": active}
     return {**_summary(entity, now), "changed": True}
 
