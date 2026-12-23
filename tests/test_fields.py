@@ -35,7 +35,7 @@ def _kylas(routes):
         return send
 
     client = MagicMock()
-    for method in ("GET", "POST", "PUT"):
+    for method in ("GET", "POST", "PUT", "DELETE"):
         setattr(client, method.lower(), AsyncMock(side_effect=answer(method)))
     ctx = MagicMock()
     ctx.__aenter__ = AsyncMock(return_value=client)
@@ -207,9 +207,9 @@ async def test_update_sends_every_existing_option_back_with_the_new_ones():
         result = await update_field_logic({"entity": "company", "field": "segment", "sortable": False,
                                            "add_options": ["Enterprise", "retail", "smb"]})
 
+    # The field as read, with sortable changed, the options as pickLists and masking off.
     assert calls[2] == ("PUT", "/v1/companies/fields/7", {
-        "displayName": "Segment", "description": "Market segment", "type": "PICK_LIST", "standard": False,
-        "required": False, "sortable": False, "filterable": True, "name": "cfSegment", "isUnique": False,
+        **COMPANY_DETAIL["field"], "sortable": False,
         "maskConfiguration": {"enabled": False, "profileIds": []},
         "pickLists": [{"id": 31, "name": "SMB", "displayName": "SMB"},
                       {"id": 32, "name": "RETAIL", "displayName": "Retail"},
@@ -254,6 +254,69 @@ async def test_update_refuses_settings_it_does_not_take_before_calling_kylas(ext
     with patcher, pytest.raises(ValueError, match=f"field.update does not set {next(iter(extra))}"):
         await update_field_logic({"entity": "lead", "field": "GST", "new_label": "GSTIN", **extra})
     assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_update_sends_the_field_back_as_read_with_only_the_change():
+    read = {**LEAD_GST, "futureSetting": {"mode": "strict"}, "lookupForEntity": None, "createdAt": "2026-01-01",
+            "updatedBy": 4, "recordActions": {"update": True}, "picklist": None}
+    patcher, calls = _kylas({
+        ("GET", "/v1/entities/lead/fields"): (200, [LEAD_GST]),
+        ("GET", "/v1/fields/60"): (200, {"field": read, "fieldConfig": {"x": 1}}),
+        ("PUT", "/v1/entities/lead/fields/60"): (200, read),
+    })
+    with patcher:
+        await update_field_logic({"entity": "lead", "field": "GST", "description": "Tax number"})
+
+    body = calls[2][2]
+    assert body == {**read, "description": "Tax number", "pickLists": None}
+    assert body["futureSetting"] == {"mode": "strict"}  # a key we do not know goes back unchanged
+
+
+@pytest.mark.asyncio
+async def test_a_product_update_takes_the_options_from_the_field_read_not_the_list():
+    listed = {"id": 5, "name": "cfGrade", "displayName": "Grade", "type": "PICK_LIST", "standard": False,
+              "active": True, "pickLists": [{"id": 1, "name": "A", "displayName": "A"}]}
+    read = {**{k: v for k, v in listed.items() if k != "pickLists"},
+            "picklist": {"id": 2, "name": "GRADE", "values": [
+                {"id": 1, "name": "A", "displayName": "A", "disabled": False},
+                {"id": 3, "name": "OLD", "displayName": "Old", "disabled": True}]}}
+    patcher, calls = _kylas({
+        ("GET", "/v1/products/fields"): (200, [listed]),
+        ("GET", "/v1/products/fields/5"): (200, {"fieldConfig": None, "field": read}),
+        ("PUT", "/v1/products/fields/5"): (200, {**listed, "pickLists": [
+            {"id": 1, "displayName": "A"}, {"id": 3, "displayName": "Old", "disabled": True},
+            {"id": 4, "displayName": "B"}]}),
+    })
+    with patcher:
+        result = await update_field_logic({"entity": "product", "field": "Grade", "add_options": ["B", "old"]})
+
+    assert calls[2][2]["pickLists"] == [{"id": 1, "name": "A", "displayName": "A"},
+                                        {"id": 3, "name": "OLD", "displayName": "Old"},
+                                        {"id": None, "name": None, "displayName": "B"}]
+    assert result["options"] == ["A", "B"]  # from the update answer; turned-off "Old" not listed
+    assert result["skipped_options"] == ["old"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entity, detail_path", [("meeting", "/v1/meetings/fields/8"),
+                                                 ("call_log", "/v1/call-logs/fields/8"),
+                                                 ("quotation", "/v1/quotations/fields/8")])
+async def test_rails_entities_read_options_from_picklist_values_without_a_wrapper(entity, detail_path):
+    from app.fields import _ENTITIES
+    field = {"id": 8, "name": "cfStage", "displayName": "Stage", "type": "PICK_LIST", "standard": False,
+             "active": True, "picklist": {"id": 2, "displayName": "Stage", "picklistValues": [
+                 {"id": 21, "name": "NEW", "displayName": "New", "systemDefault": False, "disabled": False}]}}
+    patcher, calls = _kylas({
+        ("GET", _ENTITIES[entity]["fields"]): (200, [field]),
+        ("GET", detail_path): (200, field),
+        ("PUT", _ENTITIES[entity]["update"].format(id=8)): (200, field),
+    })
+    with patcher:
+        await update_field_logic({"entity": entity, "field": "Stage", "add_options": ["Won"]})
+
+    assert calls[2][2]["pickLists"] == [{"id": 21, "name": "NEW", "displayName": "New"},
+                                        {"id": None, "name": None, "displayName": "Won"}]
 
 
 @pytest.mark.asyncio
@@ -375,6 +438,188 @@ async def test_update_refuses_bad_requests_before_writing(payload, message):
     assert all(c[0] == "GET" for c in calls)
 
 
+# --- field.update: renaming, turning on or off and deleting options ------------------------
+
+def _stage_field(**extra):
+    """A custom picklist with options on (New, Lost, Gone) and off (Old)."""
+    return {"id": 8, "name": "cfStage", "displayName": "Stage", "type": "PICK_LIST", "standard": False,
+            "active": True, **extra,
+            "picklist": {"id": 2, "values": [
+                {"id": 21, "name": "NEW", "displayName": "New", "disabled": False},
+                {"id": 22, "name": "OLD", "displayName": "Old", "disabled": True},
+                {"id": 23, "name": "LOST", "displayName": "Lost", "disabled": False},
+                {"id": 24, "name": "GONE", "displayName": "Gone", "disabled": False}]}}
+
+
+# (rename path, status path without the action, delete path), as Kylas's field page calls them.
+_OPTION_CALLS = {
+    "lead": ("/v1/picklist-values/{v}", "/v1/picklist-values/{v}/{a}?entityType=LEAD",
+             "/v1/leads/picklists/cfStage?id={v}&value={n}"),
+    "contact": ("/v1/picklist-values/{v}", "/v1/picklist-values/{v}/{a}?entityType=CONTACT",
+                "/v1/contacts/picklists/cfStage?id={v}&value={n}"),
+    "task": ("/v1/picklist-values/{v}", "/v1/picklist-values/{v}/{a}?entityType=TASK",
+             "/v1/tasks/picklists/cfStage?id={v}&value={n}"),
+    "deal": ("/v1/deals/picklists/picklist-values/{v}", "/v1/deals/picklists/picklist-values/{v}/{a}",
+             "/v1/deals/picklists/cfStage/picklist-values/{v}"),
+    "company": ("/v1/companies/picklists/cfStage/picklist-values/{v}",
+                "/v1/companies/picklists/cfStage/picklist-values/{v}/{a}",
+                "/v1/companies/picklists/cfStage/picklist-values/{v}"),
+    "product": ("/v1/products/picklists/picklist-values/{v}", "/v1/products/picklists/2/picklist-values/{v}/{a}",
+                "/v1/products/picklists/2/picklist-values/{v}"),
+    "meeting": ("/v1/meetings/picklist/2/picklist-value/{v}", "/v1/meetings/picklist/2/picklist-value/{v}/{a}",
+                "/v1/meetings/picklist/2/picklist-value/{v}"),
+    "call_log": ("/v1/call-logs/picklist/2/picklist-value/{v}", "/v1/call-logs/picklist/2/picklist-value/{v}/{a}",
+                 "/v1/call-logs/picklist/2/picklist-value/{v}"),
+    "quotation": ("/v1/quotations/picklist/2/picklist-value/{v}",
+                  "/v1/quotations/picklist/2/picklist-value/{v}/{a}",
+                  "/v1/quotations/picklist/2/picklist-value/{v}"),
+}
+
+
+def _stage_routes(entity, field, more=None):
+    from app.fields import _ENTITIES
+    return {("GET", _ENTITIES[entity]["fields"]): (200, [field]),
+            ("GET", _ENTITIES[entity]["detail"].format(id=8)): (200, field), **(more or {})}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("entity", list(_OPTION_CALLS))
+async def test_option_changes_use_each_options_own_call_in_order(entity):
+    rename, status, delete = _OPTION_CALLS[entity]
+    field = _stage_field()
+    patcher, calls = _kylas(_stage_routes(
+        entity, field,
+        {("PUT", rename.format(v=21)): (200, {"id": 21}),
+           ("PUT", status.format(v=22, a="enable")): (200, True),
+           ("PUT", status.format(v=23, a="disable")): (200, True),
+           ("DELETE", delete.format(v=24, n="GONE")): (200, None)}))
+    with patcher:
+        result = await update_field_logic({
+            "entity": entity, "field": "Stage", "rename_options": [{"from": "new", "to": "Fresh"}],
+            "enable_options": ["Old"], "disable_options": ["lost"], "delete_options": ["Gone"]})
+
+    rename_body = ({"id": 21, "name": "Fresh"} if entity in ("deal", "company") else
+                   {"id": 21, "name": "NEW", "displayName": "Fresh", "disabled": False})
+    assert calls[2:] == [("PUT", rename.format(v=21), rename_body),
+                         ("PUT", status.format(v=22, a="enable"), None),
+                         ("PUT", status.format(v=23, a="disable"), None),
+                         ("DELETE", delete.format(v=24, n="GONE"), None)]  # no field save: nothing else changed
+    assert result["options"] == ["Fresh", "Old"]
+    assert result["renamed_options"] == [{"from": "New", "to": "Fresh"}]
+    assert (result["enabled_options"], result["disabled_options"], result["deleted_options"]) == (
+        ["Old"], ["Lost"], ["Gone"])
+    assert result["added_options"] == []
+
+
+@pytest.mark.asyncio
+async def test_option_changes_run_after_the_field_is_saved():
+    field = _stage_field(sortable=False)
+    saved = {**field, "filterable": True, "picklist": {"id": 2, "values": [
+        *field["picklist"]["values"], {"id": 25, "name": "WON", "displayName": "Won", "disabled": False}]}}
+    patcher, calls = _kylas(_stage_routes(
+        "deal", field,
+        {("PUT", "/v1/deals/fields/8"): (200, saved),
+           ("PUT", "/v1/deals/picklists/picklist-values/21"): (200, {"id": 21})}))
+    with patcher:
+        result = await update_field_logic({"entity": "deal", "field": "Stage", "filterable": True,
+                                           "add_options": ["Won"],
+                                           "rename_options": [{"from": "New", "to": "Fresh"}]})
+
+    assert [(c[0], c[1]) for c in calls[2:]] == [("PUT", "/v1/deals/fields/8"),
+                                                 ("PUT", "/v1/deals/picklists/picklist-values/21")]
+    # The save sends the option back as read; the rename after it changes it.
+    assert calls[2][2]["pickLists"][0] == {"id": 21, "name": "NEW", "displayName": "New"}
+    assert result["options"] == ["Fresh", "Lost", "Gone", "Won"]
+    assert result["added_options"] == ["Won"] and result["filterable"] is True
+
+
+@pytest.mark.asyncio
+async def test_lead_option_delete_sends_the_option_name_encoded():
+    field = _stage_field()
+    field["picklist"]["values"][3]["name"] = "GONE & DONE"
+    patcher, calls = _kylas(_stage_routes(
+        "lead", field, {("DELETE", "/v1/leads/picklists/cfStage?id=24&value=GONE%20%26%20DONE"): (200, None)}))
+    with patcher:
+        await update_field_logic({"entity": "lead", "field": "Stage", "delete_options": ["Gone"]})
+    assert calls[2][:2] == ("DELETE", "/v1/leads/picklists/cfStage?id=24&value=GONE%20%26%20DONE")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field, payload, message", [
+    (_stage_field(standard=True), {"disable_options": ["New"]},
+     "'Stage' is a standard field; options can be renamed, turned on or off, or deleted only on custom fields"),
+    ({**_stage_field(), "type": "TEXT_FIELD", "picklist": None}, {"delete_options": ["New"]},
+     "only for picklist fields; 'Stage' is TEXT_FIELD"),
+    (_stage_field(), {"delete_options": ["Maybe"]},
+     "delete_options: 'Stage' has no option 'Maybe'. Its options: New, Old (off), Lost, Gone"),
+    (_stage_field(), {"rename_options": [{"from": "New", "to": "lost"}]},
+     "rename_options: 'Stage' already has an option 'lost'"),
+    (_stage_field(), {"rename_options": [{"from": "New", "to": "Fresh"}], "delete_options": ["new"]},
+     "'new' is in both rename_options and delete_options"),
+    (_stage_field(), {"add_options": ["Fresh"], "rename_options": [{"from": "New", "to": "Fresh"}]},
+     "'Fresh' is in both add_options and rename_options"),
+    (_stage_field(), {"rename_options": [{"from": "New"}]}, "rename_options must be a list of"),
+    (_stage_field(), {"disable_options": ["New", "Lost"], "delete_options": ["Gone"]},
+     "At least one option of 'Stage' must stay on"),
+])
+async def test_option_changes_are_checked_before_anything_is_sent(field, payload, message):
+    patcher, calls = _kylas(_stage_routes("deal", field))
+    with patcher, pytest.raises(ValueError) as error:
+        await update_field_logic({"entity": "deal", "field": "Stage", **payload})
+    assert message in str(error.value)
+    assert [c[0] for c in calls] == ["GET", "GET"]
+
+
+@pytest.mark.asyncio
+async def test_a_new_option_lets_the_last_one_on_be_turned_off():
+    field = _stage_field()
+    saved = {**field, "picklist": {"id": 2, "values": [
+        *field["picklist"]["values"], {"id": 25, "name": "WON", "displayName": "Won", "disabled": False}]}}
+    routes = {("PUT", "/v1/deals/fields/8"): (200, saved)}
+    routes.update({("PUT", f"/v1/deals/picklists/picklist-values/{v}/disable"): (200, True) for v in (21, 23, 24)})
+    patcher, calls = _kylas(_stage_routes("deal", field, routes))
+    with patcher:
+        result = await update_field_logic({"entity": "deal", "field": "Stage", "add_options": ["Won"],
+                                           "disable_options": ["New", "Lost", "Gone"]})
+    assert result["options"] == ["Won"]
+
+
+@pytest.mark.asyncio
+async def test_options_already_as_asked_are_skipped_without_a_call():
+    field = _stage_field()
+    field["picklist"]["values"][0]["displayName"] = "Fresh"  # renamed by an earlier run
+    patcher, calls = _kylas(_stage_routes("deal", field))
+    with patcher:
+        result = await update_field_logic({
+            "entity": "deal", "field": "Stage", "rename_options": [{"from": "New", "to": "Fresh"}],
+            "enable_options": ["Lost"], "disable_options": ["Old"]})
+    assert [c[0] for c in calls] == ["GET", "GET"]
+    assert result["skipped_options"] == ["New", "Lost", "Old"]
+    assert "renamed_options" not in result and result["options"] == ["Fresh", "Lost", "Gone"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_option_call_says_what_was_already_done():
+    from app.client import KylasAPIError
+    field = _stage_field()
+    refusal = {"code": "011007", "message": "Picklist value is associated with deals"}
+    patcher, calls = _kylas(_stage_routes(
+        "deal", field,
+        {("PUT", "/v1/deals/fields/8"): (200, field),
+           ("PUT", "/v1/deals/picklists/picklist-values/21"): (200, {"id": 21}),
+           ("DELETE", "/v1/deals/picklists/cfStage/picklist-values/24"): (400, refusal)}))
+    with patcher, pytest.raises(KylasAPIError) as error:
+        await update_field_logic({"entity": "deal", "field": "Stage", "description": "Deal stage",
+                                  "rename_options": [{"from": "New", "to": "Fresh"}],
+                                  "delete_options": ["Gone", "Lost"]})
+
+    assert error.value.status_code == 400 and json.loads(error.value.response_body) == refusal
+    assert error.value.message == (
+        "Could not delete option 'Gone': Delete deal option failed: 400. Already done: the field's other "
+        "changes were saved; renamed 'New' to 'Fresh'. Not tried: delete 'Lost'.")
+    assert calls[-1][0] == "DELETE" and len(calls) == 5
+
+
 # --- field.set_active ---------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -448,7 +693,9 @@ async def test_build_payload_gives_each_field_id_its_own_schema():
     assert "LOOK_UP" not in create["schema"]["properties"]["field_type"]["enum"]
     assert update["schema"]["required"] == ["entity", "field"]
     assert set(update["schema"]["properties"]) == {"entity", "field", "new_label", "description", "filterable",
-                                                   "sortable", "add_options"}
+                                                   "sortable", "add_options", "rename_options", "enable_options",
+                                                   "disable_options", "delete_options"}
+    assert update["schema"]["$defs"]["OptionRename"]["required"] == ["from", "to"]
     assert active["schema"]["required"] == ["entity", "field", "active"]
     assert create["read_only"] is False and active["read_only"] is False
 

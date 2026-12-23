@@ -9,7 +9,11 @@ form: the types per entity, which fields may be filterable or sortable, and
 which picklists take new options. An update reads the field and sends the
 whole field back, everything else as it was: some services reset what the
 body leaves out, and companies refuse an update that drops an existing
-option. Options are only ever added.
+option. On a custom picklist, existing options can also be renamed, turned
+on or off, or deleted; each goes through that option's own Kylas call
+(_OPTION_PATHS), as Kylas's field page does: a rename there also renames
+the option on the records that have it, and a delete is refused while a
+record has it.
 
 The *_logic functions take execute_request's payload and return a compact
 dict. A create whose label is taken raises AlreadyExistsError; a bad payload
@@ -19,8 +23,11 @@ inputSchema for the field.* registry ids.
 """
 import json
 from typing import Any, Dict, List, Literal, Optional, Tuple
+from urllib.parse import quote
 
-from app.client import get_client, handle_api_response
+from typing_extensions import TypedDict  # pydantic needs this one before Python 3.12
+
+from app.client import KylasAPIError, get_client, handle_api_response
 from app.server import mcp
 
 
@@ -94,6 +101,60 @@ _ENTITIES: Dict[str, Dict[str, str]] = {
         "status": "/v1/quotations/fields/{id}/{action}",
     },
 }
+
+# One existing option's calls, as Kylas's field page makes them: rename (PUT),
+# status (PUT, action "enable" or "disable") and delete (DELETE). {v} is the
+# option's id, {p} its picklist's id, {name} the field's name and {value} the
+# option's name.
+_OPTION_PATHS: Dict[str, Dict[str, str]] = {
+    "lead": {
+        "rename": "/v1/picklist-values/{v}",
+        "status": "/v1/picklist-values/{v}/{action}?entityType=LEAD",
+        "delete": "/v1/leads/picklists/{name}?id={v}&value={value}",
+    },
+    "contact": {
+        "rename": "/v1/picklist-values/{v}",
+        "status": "/v1/picklist-values/{v}/{action}?entityType=CONTACT",
+        "delete": "/v1/contacts/picklists/{name}?id={v}&value={value}",
+    },
+    "task": {
+        "rename": "/v1/picklist-values/{v}",
+        "status": "/v1/picklist-values/{v}/{action}?entityType=TASK",
+        "delete": "/v1/tasks/picklists/{name}?id={v}&value={value}",
+    },
+    "deal": {
+        "rename": "/v1/deals/picklists/picklist-values/{v}",
+        "status": "/v1/deals/picklists/picklist-values/{v}/{action}",
+        "delete": "/v1/deals/picklists/{name}/picklist-values/{v}",
+    },
+    "company": {
+        "rename": "/v1/companies/picklists/{name}/picklist-values/{v}",
+        "status": "/v1/companies/picklists/{name}/picklist-values/{v}/{action}",
+        "delete": "/v1/companies/picklists/{name}/picklist-values/{v}",
+    },
+    "product": {
+        "rename": "/v1/products/picklists/picklist-values/{v}",
+        "status": "/v1/products/picklists/{p}/picklist-values/{v}/{action}",
+        "delete": "/v1/products/picklists/{p}/picklist-values/{v}",
+    },
+    "meeting": {
+        "rename": "/v1/meetings/picklist/{p}/picklist-value/{v}",
+        "status": "/v1/meetings/picklist/{p}/picklist-value/{v}/{action}",
+        "delete": "/v1/meetings/picklist/{p}/picklist-value/{v}",
+    },
+    "call_log": {
+        "rename": "/v1/call-logs/picklist/{p}/picklist-value/{v}",
+        "status": "/v1/call-logs/picklist/{p}/picklist-value/{v}/{action}",
+        "delete": "/v1/call-logs/picklist/{p}/picklist-value/{v}",
+    },
+    "quotation": {
+        "rename": "/v1/quotations/picklist/{p}/picklist-value/{v}",
+        "status": "/v1/quotations/picklist/{p}/picklist-value/{v}/{action}",
+        "delete": "/v1/quotations/picklist/{p}/picklist-value/{v}",
+    },
+}
+# deal and company take a new option label as "name"; the others as "displayName".
+_RENAME_AS_NAME = ("deal", "company")
 
 # The custom field types Kylas's field form offers, in plain words for asking.
 _TYPES = {
@@ -189,23 +250,30 @@ def _flag(payload: Dict[str, Any], key: str) -> Optional[bool]:
     raise ValueError(f"{key} must be true or false; got {value!r}")
 
 
+def _option_label(text: str) -> str:
+    if len(text) > _MAX_OPTION:
+        raise ValueError(f"option {text[:40]!r}... must be at most {_MAX_OPTION} characters")
+    if not any(ch.isalnum() for ch in text):
+        raise ValueError(f"option {text!r} needs at least one letter or digit")
+    return text
+
+
+def _labels(values: Any, key: str) -> List[str]:
+    """Option labels as given, blanks dropped."""
+    if values is None:
+        return []
+    if not isinstance(values, list):
+        raise ValueError(f"{key} must be a list of option labels")
+    return [text for text in (" ".join(str(value or "").split()) for value in values) if text]
+
+
 def _new_options(values: Any, existing: List[str]) -> Tuple[List[str], List[str]]:
     """(labels to add, labels skipped because they are already there or repeated)."""
-    if values is None:
-        return [], []
-    if not isinstance(values, list):
-        raise ValueError("options must be a list of option labels")
     seen = {_norm(label) for label in existing}
     added: List[str] = []
     skipped: List[str] = []
-    for value in values:
-        text = " ".join(str(value or "").split())
-        if not text:
-            continue
-        if len(text) > _MAX_OPTION:
-            raise ValueError(f"option {text[:40]!r}... must be at most {_MAX_OPTION} characters")
-        if not any(ch.isalnum() for ch in text):
-            raise ValueError(f"option {text!r} needs at least one letter or digit")
+    for text in _labels(values, "options"):
+        _option_label(text)
         key = _norm(text)
         if key in seen:
             skipped.append(text)
@@ -268,11 +336,20 @@ def _settings(entity: str, field: Dict[str, Any], payload: Dict[str, Any]) -> Di
 
 # --- reading Kylas -----------------------------------------------------------------------
 
+# Where each service puts a field's options. A field read has them under
+# "picklist": "values" for lead, contact, task, deal and product;
+# "picklistValues" for company, meeting, call_log and quotation. Field lists,
+# create answers and some update answers use a flat "pickLists" instead. Each
+# option is {id, name, displayName, disabled, ...}.
 def _options(field: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """A field's picklist values, whichever shape its service uses."""
+    """A field's options, turned-off ones included. Its "picklist" comes first:
+    the field read's own options, even where a list entry merged into it also
+    has a flat "pickLists" (products)."""
     picklist = field.get("picklist") or {}
-    values = field.get("pickLists") or picklist.get("values") or picklist.get("picklistValues") or []
-    return [value for value in values if isinstance(value, dict)]
+    for values in (picklist.get("values"), picklist.get("picklistValues"), field.get("pickLists")):
+        if values is not None:
+            return [value for value in values if isinstance(value, dict)]
+    return []
 
 
 def _summary(entity: str, field: Dict[str, Any]) -> Dict[str, Any]:
@@ -391,46 +468,198 @@ async def create_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
-def _update_body(entity: str, field: Dict[str, Any], changes: Dict[str, Any], new_options: List[str]) -> Dict[str, Any]:
-    """The whole field as Kylas's own edit form sends it, with the changes applied."""
-    field_type = field.get("type")
-    body: Dict[str, Any] = {
-        "displayName": field.get("displayName"),
-        "description": field.get("description"),
-        "type": field_type,
-        "standard": bool(field.get("standard")),
-        "required": bool(field.get("required")),
-        "sortable": bool(field.get("sortable")),
-        "filterable": bool(field.get("filterable")),
-        "pickLists": None,
-        "maskConfiguration": field.get("maskConfiguration") or {"enabled": False, "profileIds": []},
-    }
-    if field_type in _PICKLIST_TYPES:
-        # Every existing option goes back, turned-off ones included.
-        body["pickLists"] = [
-            {"id": value.get("id"), "name": value.get("name"), "displayName": value.get("displayName")}
-            for value in _options(field)
-        ] + [{"id": None, "name": None, "displayName": option} for option in new_options]
-    if not field.get("standard"):
-        # The update replaces the whole field: a custom field's own length and
-        # regex go back as Kylas gave them, or they would be cleared.
-        body.update({key: field[key] for key in ("min", "max", "regex") if key in field})
-    if entity in ("lead", "contact", "task"):
-        body["important"] = bool(field.get("important"))
-    if entity in ("lead", "contact"):
-        body["colorConfiguration"] = field.get("colorConfiguration") or []
-    if entity == "company":
-        body["name"] = field.get("name")
-    if entity == "product":
-        body["visibleOnDeal"] = bool(field.get("visibleOnDeal"))
-        body["visibleOnQuotation"] = bool(field.get("visibleOnQuotation"))
-    if entity in ("company", "product") and field.get("isUnique") is not None:
-        body["isUnique"] = field["isUnique"]
+# Not sent back for a standard field: sd-deal and sd-product refuse an update
+# that sends min/max on one, and standard deal fields such as "name" carry them.
+# If Kylas ever lets a standard field's length change, drop this.
+_NOT_SENT_FOR_STANDARD = ("min", "max")
+
+
+def _update_body(field: Dict[str, Any], changes: Dict[str, Any], new_options: List[str]) -> Dict[str, Any]:
+    """The field as read, with only the changes applied. Every key Kylas
+    returned goes back as it is (keys an update does not take are ignored by
+    Kylas), so a key added to Kylas later is kept too. Kylas's update replaces
+    the whole field, so anything left out would be reset."""
+    body = dict(field)
+    if field.get("standard"):
+        for key in _NOT_SENT_FOR_STANDARD:
+            body.pop(key, None)
+    # Every existing option goes back with its id, turned-off ones included.
+    body["pickLists"] = [
+        {"id": value.get("id"), "name": value.get("name"), "displayName": value.get("displayName")}
+        for value in _options(field)
+    ] + [{"id": None, "name": None, "displayName": option} for option in new_options] \
+        if field.get("type") in _PICKLIST_TYPES else None
+    # Kylas's edit form sends these as empty rather than null.
+    if not body.get("maskConfiguration"):
+        body["maskConfiguration"] = {"enabled": False, "profileIds": []}
+    if "colorConfiguration" in body and body["colorConfiguration"] is None:
+        body["colorConfiguration"] = []
     body.update(changes)
     return body
 
 
-_UPDATE_KEYS = ("new_label", "description", "filterable", "sortable", "add_options")
+# --- existing options: rename, turn on or off, delete (custom picklists only) ------------
+
+_OPTION_KEYS = ("rename_options", "enable_options", "disable_options", "delete_options")
+_RENAME_SHAPE = 'rename_options must be a list of {"from": "<current label>", "to": "<new label>"}'
+
+# A step: (action, the option as read, its new label for a rename).
+_Step = Tuple[str, Dict[str, Any], Optional[str]]
+
+
+def _renames(values: Any) -> List[Tuple[str, str]]:
+    if values is None:
+        return []
+    if not isinstance(values, list):
+        raise ValueError(_RENAME_SHAPE)
+    pairs = []
+    for item in values:
+        if not isinstance(item, dict) or not _norm(item.get("from")) or not _norm(item.get("to")):
+            raise ValueError(f"{_RENAME_SHAPE}; got {item!r}")
+        pairs.append((" ".join(str(item["from"]).split()), _option_label(" ".join(str(item["to"]).split()))))
+    return pairs
+
+
+def _option_steps(entity: str, field: Dict[str, Any], payload: Dict[str, Any],
+                  added: List[str]) -> Tuple[List[_Step], List[str]]:
+    """The option calls payload asks for, checked against the field's options
+    before anything is sent, in the order they run: renames, then options
+    turned on, turned off, deleted. Also returns the labels that need no
+    change (already on, already off, already renamed)."""
+    renames = _renames(payload.get("rename_options"))
+    asked = {key: _labels(payload.get(key), key) for key in ("enable_options", "disable_options", "delete_options")}
+    if not renames and not any(asked.values()):
+        return [], []
+    label = field.get("displayName") or field.get("name")
+    if field.get("standard"):
+        raise ValueError(f"{label!r} is a standard field; options can be renamed, turned on or off, "
+                         "or deleted only on custom fields")
+    if field.get("type") not in _PICKLIST_TYPES:
+        raise ValueError(f"rename_options, enable_options, disable_options and delete_options are only for "
+                         f"picklist fields; {label!r} is {field.get('type')}")
+    needs_picklist_id = any("{p}" in path for path in _OPTION_PATHS[entity].values())
+    if needs_picklist_id and not (field.get("picklist") or {}).get("id"):
+        raise ValueError(f"Kylas did not return the picklist of {label!r}; read it with setup.fields and retry")
+
+    options = _options(field)
+    by_label = {_norm(option.get("displayName")): option for option in options}
+
+    def find(text: str, key: str) -> Dict[str, Any]:
+        option = by_label.get(_norm(text))
+        if option is None:
+            listed = ", ".join(f"{o.get('displayName')}{' (off)' if o.get('disabled') else ''}" for o in options)
+            raise ValueError(f"{key}: {label!r} has no option {text!r}. Its options: {listed}")
+        return option
+
+    # Each option is named once across add_options and these, so no two
+    # changes fight over it (rename X while deleting X, add a label a rename takes).
+    named: Dict[str, str] = {}
+
+    def claim(text: str, key: str) -> None:
+        if _norm(text) in named:
+            raise ValueError(f"{text!r} is in both {named[_norm(text)]} and {key}; name each option once")
+        named[_norm(text)] = key
+
+    for text in _labels(payload.get("add_options"), "add_options"):
+        claim(text, "add_options")
+
+    steps: List[_Step] = []
+    skipped: List[str] = []
+    for old, new in renames:
+        claim(old, "rename_options")
+        if _norm(new) != _norm(old):
+            claim(new, "rename_options")
+        if _norm(old) not in by_label and _norm(new) in by_label:
+            skipped.append(old)  # renamed already, e.g. a re-run
+            continue
+        option = find(old, "rename_options")
+        if new == option.get("displayName"):
+            skipped.append(old)
+            continue
+        other = by_label.get(_norm(new))
+        if other is not None and other is not option:
+            raise ValueError(f"rename_options: {label!r} already has an option {new!r}")
+        steps.append(("rename", option, new))
+    for action, key, wants_off in (("enable", "enable_options", False), ("disable", "disable_options", True)):
+        for text in asked[key]:
+            claim(text, key)
+            option = find(text, key)
+            if bool(option.get("disabled")) == wants_off:
+                skipped.append(text)
+            else:
+                steps.append((action, option, None))
+    for text in asked["delete_options"]:
+        claim(text, "delete_options")
+        steps.append(("delete", find(text, "delete_options"), None))
+
+    # Kylas's field page keeps at least one option on.
+    off = {id(option) for action, option, _ in steps if action in ("disable", "delete")}
+    on = {id(option) for action, option, _ in steps if action == "enable"}
+    still_on = [o for o in options if (not o.get("disabled") or id(o) in on) and id(o) not in off]
+    if not still_on and not added:
+        raise ValueError(f"At least one option of {label!r} must stay on")
+    return steps, skipped
+
+
+_STEP_WORDS = {"rename": "renamed", "enable": "turned on", "disable": "turned off", "delete": "deleted"}
+
+
+def _step_text(step: _Step) -> str:
+    action, option, new = step
+    old = option.get("displayName")
+    return f"{old!r} to {new!r}" if action == "rename" else repr(old)
+
+
+async def _run_option_steps(entity: str, field: Dict[str, Any], steps: List[_Step], saved: bool) -> None:
+    """Make each option call in turn. If one fails, the error says which
+    calls went through before it and which were not made."""
+    paths = _OPTION_PATHS[entity]
+    picklist_id = (field.get("picklist") or {}).get("id")
+    for index, step in enumerate(steps):
+        action, option, new = step
+        where = {"v": option.get("id"), "p": picklist_id, "name": quote(str(field.get("name") or ""), safe=""),
+                 "value": quote(str(option.get("name") or ""), safe="")}
+        try:
+            if action == "rename":
+                body = ({"id": option.get("id"), "name": new} if entity in _RENAME_AS_NAME else
+                        {"id": option.get("id"), "name": option.get("name"), "displayName": new,
+                         "disabled": bool(option.get("disabled"))})
+                await _call("PUT", paths["rename"].format(**where), f"Rename {entity} option", body)
+            elif action == "delete":
+                await _call("DELETE", paths["delete"].format(**where), f"Delete {entity} option")
+            else:
+                await _call("PUT", paths["status"].format(**where, action=action),
+                            f"{action.capitalize()} {entity} option")
+        except KylasAPIError as error:
+            done = (["the field's other changes were saved"] if saved else []) + [
+                f"{_STEP_WORDS[s[0]]} {_step_text(s)}" for s in steps[:index]]
+            not_made = [f"{s[0]} {_step_text(s)}" for s in steps[index + 1:]]
+            message = f"Could not {action} option {_step_text(step)}: {error.message}."
+            if done:
+                message += f" Already done: {'; '.join(done)}."
+            if not_made:
+                message += f" Not tried: {'; '.join(not_made)}."
+            raise KylasAPIError(message, error.status_code, error.response_body) from error
+
+
+def _after_steps(options: List[Dict[str, Any]], steps: List[_Step]) -> List[Dict[str, Any]]:
+    """The options as they are once the steps went through (matched by id)."""
+    change = {option.get("id"): (action, new) for action, option, new in steps}
+    after = []
+    for option in options:
+        action, new = change.get(option.get("id"), (None, None))
+        if action == "delete":
+            continue
+        option = dict(option)
+        if action == "rename":
+            option["displayName"] = new
+        elif action in ("enable", "disable"):
+            option["disabled"] = action == "disable"
+        after.append(option)
+    return after
+
+
+_UPDATE_KEYS = ("new_label", "description", "filterable", "sortable", "add_options", *_OPTION_KEYS)
 
 
 async def update_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -466,16 +695,35 @@ async def update_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
         if reason:
             raise ValueError(f"{reason} ({label!r})")
         added, skipped = _new_options(payload["add_options"], [v.get("displayName") for v in _options(field)])
-    if not changes and not added:
-        # Nothing differs from what Kylas has: same answer as a re-run, no write.
-        result = {**_summary(entity, field), "added_options": []}
-        return {**result, "skipped_options": skipped} if skipped else result
+    # Checked in full before the field is saved, so a bad option label sends nothing.
+    steps, unchanged = _option_steps(entity, field, payload, added)
+    skipped += unchanged
 
-    body = _update_body(entity, field, changes, added)
-    updated = await _call("PUT", paths["update"].format(id=listed["id"]), f"Update {entity} field", body)
-    # Some update answers leave out name and standard: keep the field's own.
-    result = _summary(entity, {**field, **(updated if isinstance(updated, dict) else {})})
+    # Nothing that differs from what Kylas has sends nothing: a re-run gets the same answer.
+    now = field
+    if changes or added:
+        body = _update_body(field, changes, added)
+        updated = await _call("PUT", paths["update"].format(id=listed["id"]), f"Update {entity} field", body)
+        # Some update answers leave out name and standard: keep the field's own.
+        # Their options, in whichever shape, replace the ones read before the update.
+        answer = updated if isinstance(updated, dict) else {}
+        before = {key: value for key, value in field.items()
+                  if not ({"picklist", "pickLists"} & answer.keys() and key in ("picklist", "pickLists"))}
+        now = {**before, **answer}
+    # After the field is saved: the save sends every option back as read, so
+    # it would undo a rename or delete made before it.
+    await _run_option_steps(entity, field, steps, saved=bool(changes or added))
+    if steps:
+        now = {**now, "picklist": None, "pickLists": _after_steps(_options(now), steps)}
+
+    result = _summary(entity, now)
     result["added_options"] = added
+    for action, key in (("rename", "renamed_options"), ("enable", "enabled_options"),
+                        ("disable", "disabled_options"), ("delete", "deleted_options")):
+        done = [{"from": o.get("displayName"), "to": n} if a == "rename" else o.get("displayName")
+                for a, o, n in steps if a == action]
+        if done:
+            result[key] = done
     if skipped:
         result["skipped_options"] = skipped
     return result
@@ -512,6 +760,8 @@ _WRITE = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": Fal
 FieldEntity = Literal["lead", "contact", "task", "deal", "company", "product", "meeting", "call_log", "quotation"]
 _FieldType = Literal["TEXT_FIELD", "PARAGRAPH_TEXT", "NUMBER", "PICK_LIST", "MULTI_PICKLIST", "CHECKBOX",
                      "DATE_PICKER", "DATETIME_PICKER", "URL", "FILE"]
+# "from" is a Python keyword, hence the functional form.
+OptionRename = TypedDict("OptionRename", {"from": str, "to": str})
 
 
 @mcp.tool(annotations=_WRITE)
@@ -540,11 +790,17 @@ async def update_field(
     filterable: Optional[bool] = None,
     sortable: Optional[bool] = None,
     add_options: Optional[List[str]] = None,
+    rename_options: Optional[List[OptionRename]] = None,
+    enable_options: Optional[List[str]] = None,
+    disable_options: Optional[List[str]] = None,
+    delete_options: Optional[List[str]] = None,
 ) -> str:
     """Change a field. See the field.update usage notes."""
     return json.dumps(await update_field_logic({
         "entity": entity, "field": field, "new_label": new_label, "description": description,
         "filterable": filterable, "sortable": sortable, "add_options": add_options,
+        "rename_options": rename_options, "enable_options": enable_options,
+        "disable_options": disable_options, "delete_options": delete_options,
     }))
 
 

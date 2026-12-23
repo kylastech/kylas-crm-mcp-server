@@ -43,7 +43,7 @@
   method: PUT
   path: /v1/{entity}/fields/{id}
   dynamic_fields: false
-  description: "Change a field (custom or standard): label, description, filterable or sortable, or add picklist options."
+  description: "Change a field (custom or standard): label, description, filterable or sortable, add picklist options, or rename, turn on or off, or delete a custom picklist's options."
   usage_notes: >
     entity: as for field.create. field: the field's current label or name
     (standard fields too, e.g. "Source"). Give only what changes: new_label,
@@ -52,15 +52,24 @@
     field.create allows them, and some standard fields keep theirs fixed;
     the error says which. Everything else on the field (required, length,
     regex and the rest) is sent back as it is; any other key is refused.
-    Existing options are always
-    kept; labels already there, turned-off ones included, are skipped and
-    listed in "skipped_options". Options cannot be renamed, removed or
-    turned off here, and some standard picklists (lead requirement
-    currency, deal status, units, most company and meeting picklists) take
-    no new options. A turned-off field must be turned on with
-    field.set_active first. Returns the field as field.create does, plus
-    "added_options".
-  example: {entity: "deal", field: "Industry Segment", add_options: ["Healthcare"], filterable: true}
+    Existing options are kept; labels already there, turned-off ones
+    included, are skipped and listed in "skipped_options". Some standard
+    picklists (lead requirement currency, deal status, units, most company
+    and meeting picklists) take no new options.
+    On a custom picklist only, existing options are named by their current
+    label: rename_options [{from, to}], enable_options and disable_options
+    (turn on or off; a turned-off option stays on records but is not
+    offered on forms), delete_options. A rename also changes the option on
+    the records that have it. Kylas refuses to delete an option any record
+    has (turn it off instead), and at least one option must stay on. Each
+    option is named once across add_options and these. Options already in
+    the wanted state are listed in "skipped_options". If one of these
+    fails, the error says which changes were already made.
+    A turned-off field must be turned on with field.set_active first.
+    Returns the field as field.create does, plus "added_options" and, when
+    made, "renamed_options", "enabled_options", "disabled_options" and
+    "deleted_options".
+  example: {entity: "deal", field: "Industry Segment", add_options: ["Healthcare"], rename_options: [{from: "Retail", to: "Retail and FMCG"}], disable_options: ["Other"]}
 
 - id: field.set_active
   bucket: field
