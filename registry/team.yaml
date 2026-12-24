@@ -1,0 +1,72 @@
+# registry/team.yaml
+#
+# Find teams, create them, change them, add members, turn them on or off.
+# Same split as field.yaml: this file says what each operation is and how to
+# use it; the request schema is the hidden tool's own inputSchema in
+# app/teams.py, and execute_request sends each id to its function in
+# _SETUP_ROUTERS (app/tools.py). team.lookup (_meta) stays the quick id from
+# a name for report filters. The ids return a compact JSON object under
+# "data": {"id", "name", "description"?, "active", "members"? [{"id", "name",
+# "email"}]}; team.search returns {"count", "total", "page", "total_pages",
+# "teams": [{"id", "name", "description"?, "active", "member_count"}]}.
+
+- id: team.search
+  bucket: team
+  intent: search
+  method: POST
+  path: /v1/teams/search
+  dynamic_fields: false
+  description: "Find teams by name, on or off, with how many members each has."
+  usage_notes: >
+    Every filter given must match; none lists every team, on and off.
+    text: part of the team's name (case ignored). active: true for teams
+    that are on, false for those turned off. Each team comes with its
+    member_count; to see who is in a team, use user.search with team set
+    to its name. One page of 50, by name; page is 0-based, and total_pages
+    says whether there are more: fetch the next page only when asked.
+  example: {text: "sales", active: true}
+
+- id: team.create
+  bucket: team
+  intent: create
+  method: POST
+  path: /v1/teams
+  dynamic_fields: false
+  description: "Create a team of users, optionally with its first members."
+  usage_notes: >
+    name: 1 to 255 characters. description: up to 2550 characters.
+    members: users by email or id (user.search finds them by name); an
+    email nobody has is refused and nothing is created. If a team with this
+    name already exists (on or off, case ignored) the answer is error
+    ALREADY_EXISTS with error.existing {id, name, active}: use it (add
+    members with team.update), do not create another.
+  example: {name: "North Sales", description: "Field sales, north region", members: ["asha@example.com", "ravi@example.com"]}
+
+- id: team.update
+  bucket: team
+  intent: update
+  method: PUT
+  path: /v1/teams/{id}
+  dynamic_fields: false
+  description: "Rename a team, change its description, or add members to it."
+  usage_notes: >
+    team: the team's current name or id. Give only what changes. new_name:
+    1 to 255 characters, not another team's name. description: up to 2550
+    characters; "" empties it. add_members: users by email or id to add;
+    those already in the team are skipped. Kylas adds members only to a team
+    that is on, and only ever adds: to take a user out of a team, change
+    that user's teams with user.update.
+  example: {team: "North Sales", add_members: ["meera@example.com"]}
+
+- id: team.set_active
+  bucket: team
+  intent: set_active
+  method: POST
+  path: /v1/teams/{id}/activate
+  dynamic_fields: false
+  description: "Turn a team on or off."
+  usage_notes: >
+    team: the team's name or id. active: true turns it on, false turns it
+    off. Kylas turns off only a team with no users: take its users out first
+    (user.update with their teams). A team already so is left as it is.
+  example: {team: "North Sales", active: false}

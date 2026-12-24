@@ -1,0 +1,106 @@
+# registry/user.yaml
+#
+# Find users, invite them, change them, turn them on or off, resend the
+# invite. Same split as field.yaml: this file says what each operation is and
+# how to use it; the request schema is the hidden tool's own inputSchema in
+# app/users.py, and execute_request sends each id to its function in
+# _SETUP_ROUTERS (app/tools.py). user.lookup (_meta) stays the quick id from
+# a name for record fields. The ids return a compact JSON object under
+# "data": {"id", "name", "email", "active", "invite_accepted", "profile",
+# "teams"?, "reporting_managers"?, "phone"?, "designation"?, "department"?,
+# "title"?, "timezone", "date_format", "language", "currency", "country"};
+# user.search returns {"count", "total", "page", "total_pages", "users": [...]}
+# with the same rows less the five settings.
+
+- id: user.search
+  bucket: user
+  intent: search
+  method: POST
+  path: /v1/users/search
+  dynamic_fields: false
+  description: "Find users by name or email, profile, team, reporting manager, on/off, or whether they accepted the invite."
+  usage_notes: >
+    Every filter given must match (they are ANDed); none lists every user,
+    on and off. text: part of a first name, last name, full name or email,
+    as the Users list's search box. emails: exact addresses (case ignored).
+    profile: the profile's name (setup.profiles lists them). team: a team's
+    name or id; this is how to list a team's members. reporting_manager:
+    the manager's email or id; lists who reports to them. active: true for
+    users who are on, false for those turned off. invite_accepted: false
+    for users who have not yet set their password (user.resend_invite
+    emails them again). One page of 50, by first name; page is 0-based, and
+    total_pages says whether there are more: fetch the next page only when
+    asked.
+  example: {team: "North Sales", active: true}
+
+- id: user.invite
+  bucket: user
+  intent: invite
+  method: POST
+  path: /v1/users/invite
+  dynamic_fields: false
+  description: "Invite a person to the CRM as a user: Kylas emails them a link to set their password, and they take a paid seat."
+  usage_notes: >
+    Confirm with the user before inviting: Kylas sends the email at once
+    and the seat counts against the plan. email, first_name, last_name
+    (1 to 255 characters each) and profile (a profile's name; setup.profiles
+    lists them) are required. phone: one number, best with its country code
+    (+91 98765 43210); without one it is read for the user's country.
+    teams: team names (teams that are on). reporting_managers: users by
+    email or id (user.search finds them by name), who must be on.
+    designation, department, title: up to 255 characters. timezone,
+    date_format, language, currency, country: a code or label Kylas lists
+    (Asia/Calcutta, INR, IN); each left out is the tenant's own. If a user
+    with this email already exists (on or off) the answer is error
+    ALREADY_EXISTS with error.existing {id, name, email, active}: change
+    them with user.update (or user.set_active), do not invite again.
+  example: {email: "asha@example.com", first_name: "Asha", last_name: "Rao", profile: "Sales Rep", phone: "+91 98765 43210", teams: ["North Sales"], reporting_managers: ["ravi@example.com"], designation: "Account Executive"}
+
+- id: user.update
+  bucket: user
+  intent: update
+  method: PUT
+  path: /v1/users/{id}
+  dynamic_fields: false
+  description: "Change a user: name, profile, phone, teams, reporting managers, designation, department, title or settings."
+  usage_notes: >
+    user: the user's email or id. Give only what changes; everything else
+    is sent back as it is. first_name, last_name, profile, designation,
+    department, title, timezone, date_format, language, currency, country
+    take what user.invite describes; "" empties designation, department or
+    title. phone replaces the user's main number. teams: the full list of
+    team names after the change ([] takes the user out of every team);
+    this is how a user leaves a team. reporting_managers: the full list
+    after the change ([] removes them); a user cannot report to themselves.
+    The email is not changed here. Kylas refuses changing the profile of
+    the account's owner. An update that matches what Kylas has sends
+    nothing.
+  example: {user: "asha@example.com", teams: ["North Sales", "Key Accounts"], designation: "Senior Account Executive"}
+
+- id: user.set_active
+  bucket: user
+  intent: set_active
+  method: PUT
+  path: /v1/users/{id}/activate
+  dynamic_fields: false
+  description: "Turn a user on or off."
+  usage_notes: >
+    user: the user's email or id. active: true turns them on, false turns
+    them off (they can no longer log in; their records stay theirs).
+    Confirm with the user before turning someone off. Kylas refuses turning
+    off yourself, the only admin, or someone who is another user's
+    reporting manager (change that user's reporting_managers first). A user
+    already so is left as it is.
+  example: {user: "asha@example.com", active: false}
+
+- id: user.resend_invite
+  bucket: user
+  intent: resend_invite
+  method: PUT
+  path: /v1/users/{id}/resend-registration-token
+  dynamic_fields: false
+  description: "Email a user their invite again, for someone who has not yet accepted it."
+  usage_notes: >
+    user: the user's email or id. Kylas emails a new invite link; refused
+    for a user who has already accepted the invite (invite_accepted true).
+  example: {user: "asha@example.com"}
