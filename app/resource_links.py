@@ -225,7 +225,7 @@ def links_for(endpoint_id: str, entry: Optional[Dict[str, Any]], payload: Dict[s
     if not isinstance(envelope, dict) or envelope.get("ok") is not True:
         return []
     bucket, intent = entry.get("bucket"), entry.get("intent")
-    if bucket in ("field", "pipeline", "product"):
+    if bucket in ("field", "pipeline", "product", "profile"):
         return []  # setup items, outside the record link contract; a field id is only unique within one entity
     data = envelope.get("data")
     payload = payload or {}
