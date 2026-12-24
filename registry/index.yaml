@@ -30,6 +30,7 @@ buckets:
   - field
   - pipeline
   - product
+  - profile
   - _meta
 
 intents:

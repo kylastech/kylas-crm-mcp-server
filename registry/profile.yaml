@@ -1,0 +1,62 @@
+# registry/profile.yaml
+#
+# Create and change profiles: what the users given a profile may do. Same
+# split as field.yaml: this file says what each operation is and how to use
+# it; the request schema is the hidden tool's own inputSchema in
+# app/profiles.py, and execute_request sends each id to its function in
+# _SETUP_WRITE_ROUTERS (app/tools.py). Reading profiles stays with
+# setup.profiles and setup.profile_details. Both ids return a compact JSON
+# object under "data": {"id", "name", "description"?, "permissions":
+# [{"name", "label", "actions": [action keys]}]}, listing the permissions
+# that grant anything.
+
+- id: profile.create
+  bucket: profile
+  intent: create
+  method: POST
+  path: /v1/profiles
+  dynamic_fields: false
+  description: "Create a profile: the permissions its users get, such as reading and creating leads or seeing every deal."
+  usage_notes: >
+    name: 1 to 255 characters. description: up to 2550 characters.
+    permissions: {permission: [actions]}, what users with this profile may
+    do; a permission left out gives no access, {} a profile with no access.
+    Permissions are the tenant's plan permissions, by label or internal name
+    (Lead or lead, Smart List or searchList, Custom Field or customField);
+    an unknown name answers with the full list. Actions by label or key:
+    Read (read), Create (write), Update (update), Delete (delete), View All
+    (readAll), Modify All (updateAll), Delete All (deleteAll), and on
+    records Call, Email, SMS, Task, Note, Meeting, Document, Quotation,
+    Reshare, Reassign. Each permission offers only some; an action it does
+    not offer answers with the ones it does. View All, Modify All and
+    Delete All reach every record, not only the user's own. Some actions
+    need others: if any are missing, nothing is created and the answer
+    lists them; ask the user whether to add them, do not add them unasked.
+    A plan product (Sales, ...) is turned on for the profile when it gets
+    any of the product's permissions. If a profile with this name already
+    exists (case ignored) the answer is error ALREADY_EXISTS with
+    error.existing {id, name}: use it (change it with profile.update), do
+    not create another.
+  example: {name: "Sales Rep", description: "Field sales team", permissions: {"Lead": ["Read", "Create", "Update"], "Deal": ["Read", "Create", "Update"], "Contact": ["Read", "Create"], "User": ["Read"], "Team": ["Read"]}}
+
+- id: profile.update
+  bucket: profile
+  intent: update
+  method: PUT
+  path: /v1/profiles/{id}
+  dynamic_fields: false
+  description: "Change a profile: its name, description, or the actions it grants on each permission."
+  usage_notes: >
+    profile: the profile's current name, or its id. System profiles (see
+    setup.profiles: systemDefault) cannot be changed: create a new profile
+    instead. Give only what changes; everything else is sent back as it is.
+    new_name: 1 to 255 characters, not another profile's name. description:
+    up to 2550 characters; "" empties it. permissions: {permission:
+    [actions]} as profile.create describes; each list is that permission's
+    actions after the change ([] removes its access); permissions not named
+    keep theirs. If the result would grant an action without one it needs,
+    nothing is sent and the answer lists them, as profile.create. An update
+    that matches what Kylas has sends nothing. Kylas refuses a change to the
+    caller's own profile, or to one they did not create, unless they may
+    modify every profile.
+  example: {profile: "Sales Rep", permissions: {"Deal": ["Read", "Create", "Update", "View All"], "Smart List": ["Read", "Create"]}}

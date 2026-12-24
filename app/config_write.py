@@ -1,6 +1,6 @@
-"""What the tools that change a tenant's configuration (fields, pipelines)
-share: the Kylas call, the ALREADY_EXISTS answer, and the payload checks
-each of them makes the same way."""
+"""What the tools that change a tenant's configuration (fields, pipelines,
+products, profiles) share: the Kylas call, the ALREADY_EXISTS answer, and
+the payload checks each of them makes the same way."""
 from typing import Any, Dict, Optional, Tuple
 
 from app.client import KylasAPIError, get_client, handle_api_response
