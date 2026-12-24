@@ -3,7 +3,7 @@
 # Create and change lead and deal pipelines. Same split as field.yaml: this
 # file says what each operation is and how to use it; the request schema is
 # the hidden tool's own inputSchema in app/pipelines.py, and
-# execute_request sends each id to its function in _SETUP_WRITE_ROUTERS
+# execute_request sends each id to its function in _SETUP_ROUTERS
 # (app/tools.py). Reading a pipeline stays with pipeline.lookup and
 # pipeline.details (_meta). Every id returns a compact JSON object under
 # "data": {"entity", "id", "name", "active", "stages": [{id, name, type,

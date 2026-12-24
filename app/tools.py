@@ -30,6 +30,9 @@ from app.fields import create_field_logic, set_field_active_logic, update_field_
 from app.pipelines import create_pipeline_logic, set_pipeline_active_logic, update_pipeline_logic
 from app.products import create_product_logic, update_product_logic
 from app.profiles import create_profile_logic, update_profile_logic
+from app.teams import create_team_logic, search_teams_logic, set_team_active_logic, update_team_logic
+from app.users import (invite_user_logic, resend_invite_logic, search_users_logic, set_user_active_logic,
+                       update_user_logic)
 from app.entities import (
     _build_call_log_search_json_rule,
     _build_company_search_json_rule,
@@ -1027,7 +1030,7 @@ async def build_payload(id: str, fields: Optional[List[str]] = None, entity: Opt
     # (get_lead/get_contact/search_entity/create_entity), never a
     # hand-authored one — see _real_get_schema/_real_search_schema/
     # _real_create_schema and the snapshot mechanism above.
-    if id in _SETUP_WRITE_ROUTERS:
+    if id in _SETUP_ROUTERS:
         schema = _real_get_schema(_REGISTRY_ID_TO_META_TOOL[id])
     elif entry["intent"] == "get":
         original_get_tool = _REGISTRY_BUCKET_TO_GET_TOOL.get(entry["bucket"])
@@ -1201,9 +1204,9 @@ async def execute_request(id: str, payload: Dict[str, Any]) -> str:
     payload = payload or {}
 
     try:
-        write_router = _SETUP_WRITE_ROUTERS.get(id)
-        if write_router:
-            result = await write_router(payload)
+        setup_router = _SETUP_ROUTERS.get(id)
+        if setup_router:
+            result = await setup_router(payload)
         elif intent == "get":
             # The id-field name genuinely differs per bucket (lead_id vs
             # contact_id) — derived from the same real snapshot build_payload
@@ -1466,6 +1469,8 @@ for _name in (
     "create_pipeline", "update_pipeline", "set_pipeline_active",
     "create_product", "update_product",
     "create_profile", "update_profile",
+    "search_teams", "create_team", "update_team", "set_team_active",
+    "search_users", "invite_user", "update_user", "set_user_active", "resend_user_invite",
     "add_note", "cancel_meeting", "delete_meeting",
 ):
     _snapshot_original_tool_parameters(_name)
@@ -1512,6 +1517,15 @@ _REGISTRY_ID_TO_META_TOOL: Dict[str, str] = {
     "product.update": "update_product",
     "profile.create": "create_profile",
     "profile.update": "update_profile",
+    "team.search": "search_teams",
+    "team.create": "create_team",
+    "team.update": "update_team",
+    "team.set_active": "set_team_active",
+    "user.search": "search_users",
+    "user.invite": "invite_user",
+    "user.update": "update_user",
+    "user.set_active": "set_user_active",
+    "user.resend_invite": "resend_user_invite",
 }
 
 
@@ -1684,11 +1698,11 @@ _META_LOOKUP_ROUTERS: Dict[str, Any] = {
     "setup.snapshot": lambda payload: setup_snapshot_logic(payload["sections"]),
 }
 
-# Ids that create or change a tenant's setup (custom fields, ...). Their
-# "create"/"update" is not a record create/update, so execute_request checks
-# this map before routing by intent, and build_payload takes the schema of
-# the id's tool in _REGISTRY_ID_TO_META_TOOL. One line per id.
-_SETUP_WRITE_ROUTERS: Dict[str, Any] = {
+# Ids that find, create or change a tenant's setup (custom fields, teams,
+# users, ...). Their "search"/"create"/"update" is not a record one, so
+# execute_request checks this map before routing by intent, and build_payload
+# takes the schema of the id's tool in _REGISTRY_ID_TO_META_TOOL. One line per id.
+_SETUP_ROUTERS: Dict[str, Any] = {
     "field.create": create_field_logic,
     "field.update": update_field_logic,
     "field.set_active": set_field_active_logic,
@@ -1699,6 +1713,15 @@ _SETUP_WRITE_ROUTERS: Dict[str, Any] = {
     "product.update": update_product_logic,
     "profile.create": create_profile_logic,
     "profile.update": update_profile_logic,
+    "team.search": search_teams_logic,
+    "team.create": create_team_logic,
+    "team.update": update_team_logic,
+    "team.set_active": set_team_active_logic,
+    "user.search": search_users_logic,
+    "user.invite": invite_user_logic,
+    "user.update": update_user_logic,
+    "user.set_active": set_user_active_logic,
+    "user.resend_invite": resend_invite_logic,
 }
 
 

@@ -3,7 +3,7 @@
 # Create and change an entity's fields. Same split as setup.yaml: this file
 # says what each operation is and how to use it; the request schema is the
 # hidden tool's own inputSchema in app/fields.py, and execute_request sends
-# each id to its function in _SETUP_WRITE_ROUTERS (app/tools.py). Every id
+# each id to its function in _SETUP_ROUTERS (app/tools.py). Every id
 # returns a compact JSON object under "data".
 
 - id: field.create
