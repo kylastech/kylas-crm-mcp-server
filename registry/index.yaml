@@ -29,6 +29,7 @@ buckets:
   - setup
   - field
   - pipeline
+  - product
   - _meta
 
 intents:

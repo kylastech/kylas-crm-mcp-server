@@ -23,7 +23,7 @@ from app.entities import (
     lookup_teams_logic,
     lookup_users_logic,
 )
-from app.fields import FieldEntity, entity_fields
+from app.fields import FieldEntity, entity_fields, picklist_options
 from app.server import mcp
 
 
@@ -32,15 +32,6 @@ from app.server import mcp
 # ---------------------------------------------------------------------------
 
 _PICKLIST_TYPES = {"PICK_LIST", "MULTI_PICKLIST"}
-
-
-def _picklist_values(field: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The option list, wherever this entity's API puts it: leads use
-    picklist.values; deals, companies, meetings, call logs and quotations
-    picklist.picklistValues; products pickLists."""
-    picklist = field.get("picklist") or {}
-    values = picklist.get("values") or picklist.get("picklistValues") or field.get("pickLists") or []
-    return [v for v in values if isinstance(v, dict)]
 
 
 def compact_field(field: Dict[str, Any], with_active: bool = False) -> Dict[str, Any]:
@@ -60,7 +51,7 @@ def compact_field(field: Dict[str, Any], with_active: bool = False) -> Dict[str,
     if out["type"] in _PICKLIST_TYPES:
         out["options"] = [
             {"id": v.get("id"), "name": v.get("name"), "label": v.get("displayName") or v.get("name")}
-            for v in _picklist_values(field)
+            for v in picklist_options(field)
             if not v.get("disabled", False)
         ]
     return out

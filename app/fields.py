@@ -309,7 +309,7 @@ def _settings(entity: str, field: Dict[str, Any], payload: Dict[str, Any]) -> Di
 # "picklistValues" for company, meeting, call_log and quotation. Field lists,
 # create answers and some update answers use a flat "pickLists" instead. Each
 # option is {id, name, displayName, disabled, ...}.
-def _options(field: Dict[str, Any]) -> List[Dict[str, Any]]:
+def picklist_options(field: Dict[str, Any]) -> List[Dict[str, Any]]:
     """A field's options, turned-off ones included. Its "picklist" comes first:
     the field read's own options, even where a list entry merged into it also
     has a flat "pickLists" (products)."""
@@ -334,7 +334,7 @@ def _summary(entity: str, field: Dict[str, Any]) -> Dict[str, Any]:
         "active": field.get("active", True),
     }
     if field.get("type") in _PICKLIST_TYPES:
-        result["options"] = [v.get("displayName") for v in _options(field) if not v.get("disabled")]
+        result["options"] = [v.get("displayName") for v in picklist_options(field) if not v.get("disabled")]
     return {key: value for key, value in result.items() if value is not None}
 
 
@@ -445,7 +445,7 @@ def _update_body(field: Dict[str, Any], changes: Dict[str, Any], new_options: Li
     # Every existing option goes back with its id, turned-off ones included.
     body["pickLists"] = [
         {"id": value.get("id"), "name": value.get("name"), "displayName": value.get("displayName")}
-        for value in _options(field)
+        for value in picklist_options(field)
     ] + [{"id": None, "name": None, "displayName": option} for option in new_options] \
         if field.get("type") in _PICKLIST_TYPES else None
     # Kylas's edit form sends these as empty rather than null.
@@ -500,7 +500,7 @@ def _option_steps(entity: str, field: Dict[str, Any], payload: Dict[str, Any],
     if needs_picklist_id and not (field.get("picklist") or {}).get("id"):
         raise ValueError(f"Kylas did not return the picklist of {label!r}; read it with setup.fields and retry")
 
-    options = _options(field)
+    options = picklist_options(field)
     by_label = {norm(option.get("displayName")): option for option in options}
 
     def find(text: str, key: str) -> Dict[str, Any]:
@@ -653,7 +653,7 @@ async def update_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
         reason = _options_lock(entity, field)
         if reason:
             raise ValueError(f"{reason} ({label!r})")
-        added, skipped = _new_options(payload["add_options"], [v.get("displayName") for v in _options(field)])
+        added, skipped = _new_options(payload["add_options"], [v.get("displayName") for v in picklist_options(field)])
     # Checked in full before the field is saved, so a bad option label sends nothing.
     steps, unchanged = _option_steps(entity, field, payload, added)
     skipped += unchanged
@@ -673,7 +673,7 @@ async def update_field_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     # it would undo a rename or delete made before it.
     await _run_option_steps(entity, field, steps, saved=bool(changes or added))
     if steps:
-        now = {**now, "picklist": None, "pickLists": _after_steps(_options(now), steps)}
+        now = {**now, "picklist": None, "pickLists": _after_steps(picklist_options(now), steps)}
 
     result = _summary(entity, now)
     result["added_options"] = added
