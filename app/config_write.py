@@ -1,13 +1,10 @@
 """What the tools that change a tenant's configuration (fields, pipelines,
 products, profiles, teams, users) share: the Kylas call, the ALREADY_EXISTS
-answer, and the payload checks each of them makes the same way."""
-from difflib import get_close_matches
+answer, the payload checks each of them makes the same way, and the check
+that a save would change nothing."""
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.client import KylasAPIError, get_client, handle_api_response
-
-
-_LISTED = 30  # choices an error lists in full; a longer list gives the closest few
 
 # MCP tool hints for a write that adds; an update or a turn on/off adds
 # destructiveHint and idempotentHint.
@@ -59,14 +56,6 @@ def clearable(value: Any, key: str, limits: Tuple[int, int]) -> Optional[str]:
     return result
 
 
-def choices(wanted: Any, names: List[str]) -> str:
-    """The choices an error offers: every one, or for a long list the few closest to wanted."""
-    if len(names) > _LISTED:
-        close = get_close_matches(str(wanted), names, n=5, cutoff=0.5)
-        return f"Closest: {', '.join(close)}" if close else f"{len(names)} options; none is close"
-    return f"Options: {', '.join(names) or 'none'}"
-
-
 def page_number(payload: Dict[str, Any]) -> int:
     """A search's page: 0-based, 0 when not given."""
     page = payload.get("page")
@@ -102,12 +91,21 @@ def partial(error: Exception, done: str, step: str, fix: str) -> Exception:
     return ValueError(message)
 
 
-async def standard_picklists() -> Dict[str, Any]:
-    """sd-config's standard picklists by name (CURRENCY, COUNTRY, TIMEZONE, DATE_FORMAT, LANG, ...), each a
-    list of {id, name (the code), displayName, disabled}. Kylas's UI loads them once at app start; a tool
-    call has no such start, so each tool that needs them reads them here."""
-    data = await call("GET", "/v1/picklists/standard", "Read standard picklists")
-    return data if isinstance(data, dict) else {}
+def _canon(item: Any) -> Any:
+    """item as a save compares it: a reference (an option, a team) by its id, numbers as floats,
+    lists in any order, "" as None."""
+    if isinstance(item, dict):
+        return item.get("id") if "id" in item else {key: _canon(inner) for key, inner in item.items()}
+    if isinstance(item, list):
+        return sorted((_canon(inner) for inner in item), key=repr)
+    if isinstance(item, (int, float)) and not isinstance(item, bool):
+        return float(item)
+    return None if item == "" else item
+
+
+def unchanged(body: Dict[str, Any], record: Dict[str, Any]) -> bool:
+    """Whether saving body, the record as read with the asked changes, would change nothing Kylas has."""
+    return {key: _canon(item) for key, item in body.items()} == {key: _canon(item) for key, item in record.items()}
 
 
 async def call(method: str, path: str, operation: str, body: Optional[Dict[str, Any]] = None) -> Any:

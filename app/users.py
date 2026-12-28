@@ -4,10 +4,20 @@ A user search (POST /v1/users/search) takes text (part of a name or email,
 as the Users list's search box), emails, a profile, a team, a reporting
 manager, on/off and whether the invite was accepted; sd-iam ANDs them.
 
+The fields are those of the caller's user form: sd-config's create (or, for
+an update, edit) user layout (GET /v1/ui/layouts/{CREATE|EDIT}/USER), as
+Kylas's user form shows it, each field with its options. email, profile,
+phone, teams and reporting managers have inputs of their own; first and last
+name, designation, department and the user's settings (timezone, date
+format, language, currency, country) have named inputs; any other field on
+the form (salutation, number format, or one Kylas adds) goes in "fields" by
+its label or internal name, so a field Kylas adds needs no change here. Each
+value is checked by its field's type (app.form_fields).
+
 An invite (POST /v1/users/invite) emails the person a link to set a password
-and takes a paid seat. Kylas needs a profile, timezone, date format and the
-rest of a user's settings; what is not given is the tenant's own (timezone,
-date format, language, currency, country), as Kylas's user form starts with.
+and takes a paid seat. Settings not given start as the tenant's own, as
+Kylas's user form does; a number format not given follows the country, as
+sd-iam sets it.
 
 A user update (PUT /v1/users/{id}) replaces the user's teams and reporting
 managers with what it is sent, so the user is read and sent back as read
@@ -16,11 +26,11 @@ after the change. That is also how a user leaves a team. The email is not
 changed here.
 
 Names in: the profile and teams by name; reporting managers, and the user
-itself, by email or id (user.search finds them by name); timezone, date
-format, language, currency and country by code or label. Checked before
-Kylas is called, as the user form and sd-iam do: names 1-255 characters, an
-email nobody has, a phone number valid for its country, teams that are on,
-reporting managers who are on and not the user, settings Kylas lists.
+itself, by email or id (user.search finds them by name); options by code or
+label. Checked before Kylas is called, as the user form and sd-iam do: the
+fields the form requires (given, and not emptied), an email nobody has, a
+phone number valid for its country, teams that are on, reporting managers
+who are on and not the user.
 
 The *_logic functions take execute_request's payload and return a compact
 dict; errors are raised as in app.fields.
@@ -31,38 +41,64 @@ from typing import Any, Dict, List, Optional
 
 import phonenumbers
 
-from app.config_write import (READ_HINTS, WRITE_HINTS, AlreadyExistsError, call, choices, clearable, flag, listing,
-                               norm, only, page_number, standard_picklists, text)
+from app.config_write import (READ_HINTS, WRITE_HINTS, AlreadyExistsError, call, flag, listing, norm, only,
+                               page_number, text, unchanged)
+from app.form_fields import Form, check_kept, check_required, take, values
 from app.profiles import list_profiles, profile_named
 from app.server import mcp
-from app.teams import email_address, emails_rule, find_users, list_teams, rule, team_named, user_search
+from app.teams import email_address, emails_rule, find_users, list_teams, rule, team_named, user_name, user_search
 
 _USERS = "/v1/users"
 _TENANT = "/v1/tenants"
+_LAYOUT = "/v1/ui/layouts/{mode}/USER"
 
-_NAME = (1, 255)
+_TEXT = (1, 255)
 
-# input -> (Kylas key, sd-config standard picklist); the tenant's own value when an invite leaves it out
-_SETTINGS = {"timezone": ("timezone", "TIMEZONE"), "date_format": ("dateFormat", "DATE_FORMAT"),
-             "language": ("language", "LANG"), "currency": ("currency", "CURRENCY"),
-             "country": ("country", "COUNTRY")}
-_TEXTS = ("designation", "department", "title")  # same key in Kylas; "" empties them
-_CHANGES = ("first_name", "last_name", "profile", "phone", "teams", "reporting_managers", *_TEXTS, *_SETTINGS)
+# email, profile, phone, teams and reporting managers have inputs of their own; the default form's other
+# fields have named inputs, set by type like any field in "fields".
+_FORM = Form("user form", own={"email": "email", "profileId": "profile", "phoneNumbers": "phone", "teams": "teams",
+                               "reportingManagers": "reporting_managers"},
+             named={"first_name": "firstName", "last_name": "lastName", "designation": "designation",
+                    "department": "department", "timezone": "timezone", "date_format": "dateFormat",
+                    "language": "language", "currency": "currency", "country": "country"})
+_CHANGES = (*_FORM.named, "profile", "phone", "teams", "reporting_managers", "fields")
 
 
-def _code(options: List[Dict[str, Any]], wanted: Any, key: str, kept: Any = None) -> str:
-    """The code (name) of the option named wanted by code or label; a turned-off one only if kept."""
-    found = next((option for option in options
-                  if norm(wanted) in (norm(option.get("name")), norm(option.get("displayName")))), None)
-    if found is not None and (not found.get("disabled") or found.get("name") == kept):
-        return found["name"]
-    on = [f"{option.get('name')} ({option.get('displayName')})" if option.get("displayName") != option.get("name")
-          else str(option.get("name")) for option in options if not option.get("disabled")]
-    raise ValueError(f"{key}: {wanted!r} {'is turned off' if found else 'is not an option'}. {choices(wanted, on)}")
+# --- the caller's user form --------------------------------------------------------------
 
+def _form_field(item: Dict[str, Any]) -> Dict[str, Any]:
+    """A user layout field in app.form_fields's shape. Kylas's user settings (timezone, date format,
+    language, currency, country, number format) are internal picklists the form sends by code; other
+    options go by id (salutation). Other internal fields (availability status, imported by) are
+    Kylas's own, and read-only ones (signature, field sales executive) are not set from the form."""
+    internal = bool(item.get("internal"))
+    return {**item, "name": item.get("internalName"), "max": item.get("length"),
+            "fixed": bool(item.get("readOnly")) or (internal and item.get("type") != "PICK_LIST"),
+            "sends": "code" if internal else "id"}
+
+
+def _layout_fields(items: Any) -> List[Dict[str, Any]]:
+    """Every field of a layout, its sections walked in order."""
+    found: List[Dict[str, Any]] = []
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict):
+            if item.get("type") == "FIELD" and isinstance(item.get("item"), dict):
+                found.append(_form_field(item["item"]))
+            found += _layout_fields(item.get("layoutItems"))
+    return found
+
+
+async def _form(mode: str) -> List[Dict[str, Any]]:
+    """The caller's user form: sd-config's user layout for mode, CREATE or EDIT."""
+    layout = await call("GET", _LAYOUT.format(mode=mode), "Read the user form")
+    return _layout_fields(layout.get("layoutItems") if isinstance(layout, dict) else None)
+
+
+# --- inputs of their own -------------------------------------------------------------------
 
 def _phone(value: Any, country: Any) -> Dict[str, Any]:
-    """The number in Kylas's shape, checked as sd-iam does (libphonenumber, valid for its country)."""
+    """The number in Kylas's shape, as the form sends it, checked as sd-iam does (libphonenumber, valid
+    for its country)."""
     raw = str(value or "").strip()
     try:
         number = phonenumbers.parse(raw, str(country or "").upper() or None)
@@ -73,13 +109,24 @@ def _phone(value: Any, country: Any) -> Dict[str, Any]:
         raise ValueError(f"phone: {raw!r} is not a valid phone number{where}; give it with its country code, "
                          "such as +91 98765 43210")
     return {"type": "MOBILE", "code": phonenumbers.region_code_for_number(number),
-            "value": phonenumbers.national_significant_number(number), "primary": True}
+            "value": phonenumbers.national_significant_number(number), "dialCode": f"+{number.country_code}",
+            "primary": True}
+
+
+def _main_number(numbers: Any, given: Any, country: Any) -> List[Dict[str, Any]]:
+    """The user's numbers with the main one replaced by given (kept as read when it is the same)."""
+    new = _phone(given, country)
+    numbers = [number for number in numbers or [] if isinstance(number, dict)]
+    main = next((i for i, number in enumerate(numbers) if number.get("primary")), 0)
+    if numbers and (numbers[main].get("code"), numbers[main].get("value")) == (new["code"], new["value"]):
+        return numbers
+    return [new, *(number for i, number in enumerate(numbers) if i != main)]
 
 
 def _managers(users: List[Dict[str, Any]], user_id: Any = None) -> List[Dict[str, Any]]:
     managers = []
     for user in users:
-        name = user.get("name") or " ".join(filter(None, (user.get("firstName"), user.get("lastName"))))
+        name = user_name(user)
         if user.get("id") == user_id:
             raise ValueError("reporting_managers: a user cannot report to themselves")
         if user.get("active") is False:
@@ -88,33 +135,50 @@ def _managers(users: List[Dict[str, Any]], user_id: Any = None) -> List[Dict[str
     return managers
 
 
-def _teams(wanted: Any, teams: List[Dict[str, Any]]) -> List[Any]:
+def _teams(wanted: Any, teams: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """{id, name} of each team named wanted, as sd-iam takes teams."""
     if not isinstance(wanted, (list, tuple)):
         raise ValueError(f"teams takes a list of team names; got {wanted!r}")
-    ids = []
+    picked: Dict[Any, Dict[str, Any]] = {}
     for name in wanted:
         team = team_named(teams, name, "teams")
         if team.get("active") is False:
             raise ValueError(f"teams: {team.get('name')!r} is turned off; turn it on with team.set_active first")
-        ids.append(team.get("id"))
-    return list(dict.fromkeys(ids))
+        picked.setdefault(team.get("id"), {"id": team.get("id"), "name": team.get("name")})
+    return list(picked.values())
 
+
+async def _own(payload: Dict[str, Any], body: Dict[str, Any], profiles: List[Dict[str, Any]],
+               teams: List[Dict[str, Any]], user_id: Any = None) -> None:
+    """profile, phone, teams and reporting_managers on body, as sd-iam takes them."""
+    if payload.get("profile") is not None:
+        body["profileId"] = profile_named(profiles, payload["profile"])
+    if payload.get("phone") is not None:
+        body["phoneNumbers"] = _main_number(body.get("phoneNumbers"), payload["phone"], body.get("country"))
+    if payload.get("teams") is not None:
+        body["teams"] = _teams(payload["teams"], teams)
+    if payload.get("reporting_managers") is not None:
+        body["reportingManagers"] = _managers(
+            await find_users(payload["reporting_managers"], "reporting_managers"), user_id)
+
+
+# --- answers -----------------------------------------------------------------------------
 
 def _summary(user: Dict[str, Any], profiles: Optional[List[Dict[str, Any]]] = None,
-             settings: bool = True) -> Dict[str, Any]:
+             fields: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+    """The user as an answer gives them; with the form's fields, its other fields with a value, by label."""
     profile = next((p.get("name") for p in profiles or [] if p.get("id") == user.get("profileId")), None)
     phone = next((p.get("value") for p in user.get("phoneNumbers") or [] if isinstance(p, dict) and p.get("primary")),
                  None)
     summary = {
-        "id": user.get("id"), "name": user.get("name") or f"{user.get('firstName')} {user.get('lastName')}",
+        "id": user.get("id"), "name": user_name(user),
         "email": user.get("email"), "active": user.get("active", True) is not False,
         "invite_accepted": user.get("emailVerified"), "profile": profile or user.get("profileId"),
         "teams": [team.get("name") for team in user.get("teams") or [] if isinstance(team, dict)],
         "reporting_managers": [m.get("name") for m in user.get("reportingManagers") or [] if isinstance(m, dict)],
-        "phone": phone, **{key: user.get(key) for key in _TEXTS},
-        **{key: user.get(sent) for key, (sent, _) in _SETTINGS.items() if settings},
+        "phone": phone, "fields": values(user, fields, _FORM) if fields else None,
     }
-    return {key: value for key, value in summary.items() if value not in (None, [])}
+    return {key: value for key, value in summary.items() if value not in (None, [], {})}
 
 
 async def _user(wanted: Any) -> Dict[str, Any]:
@@ -123,16 +187,9 @@ async def _user(wanted: Any) -> Dict[str, Any]:
     return (await find_users([wanted], "user"))[0]
 
 
-async def _settings(payload: Dict[str, Any], body: Dict[str, Any], current: Dict[str, Any]) -> None:
-    """Each setting given, as Kylas's code, into body; a turned-off one only if the user already has it."""
-    asked = [key for key in _SETTINGS if payload.get(key) is not None]
-    if not asked:
-        return
-    picklists = await standard_picklists()
-    for key in asked:
-        sent, picklist = _SETTINGS[key]
-        options = [option for option in picklists.get(picklist) or [] if isinstance(option, dict)]
-        body[sent] = _code(options, payload[key], key, kept=current.get(sent))
+def _no_rows() -> Any:
+    """Stands in for a list read that is not needed, inside asyncio.gather."""
+    return asyncio.sleep(0, result=[])
 
 
 # --- user.search -------------------------------------------------------------------------
@@ -145,16 +202,16 @@ async def search_users_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     active, accepted = flag(payload, "active"), flag(payload, "invite_accepted")
     rules = []
     if payload.get("text") is not None:
-        rules.append(rule("multi_field", "multi_field", text(payload["text"], "text", _NAME), "multi_field"))
+        rules.append(rule("multi_field", "multi_field", text(payload["text"], "text", _TEXT), "multi_field"))
     if payload.get("emails") is not None:
         if not isinstance(payload["emails"], (list, tuple)) or not payload["emails"]:
             raise ValueError(f"emails takes a list of email addresses; got {payload['emails']!r}")
         rules.append(emails_rule(list(dict.fromkeys(email_address(value, "emails") for value in payload["emails"]))))
 
     profiles, teams, managers = await asyncio.gather(
-        list_profiles(), list_teams() if payload.get("team") is not None else asyncio.sleep(0, result=[]),
+        list_profiles(), list_teams() if payload.get("team") is not None else _no_rows(),
         find_users([payload["reporting_manager"]], "reporting_manager")
-        if payload.get("reporting_manager") is not None else asyncio.sleep(0, result=[]))
+        if payload.get("reporting_manager") is not None else _no_rows())
     if payload.get("profile") is not None:
         rules.append(rule("profileId", "equal", profile_named(profiles, payload["profile"]), "long"))
     if payload.get("team") is not None:
@@ -167,7 +224,7 @@ async def search_users_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
         rules.append(rule("emailVerified", "equal", accepted, "boolean"))
 
     data = await user_search(rules, page)
-    users = [_summary(user, profiles, settings=False) for user in data.get("content") or [] if isinstance(user, dict)]
+    users = [_summary(user, profiles) for user in data.get("content") or [] if isinstance(user, dict)]
     return listing("users", users, data, page)
 
 
@@ -176,18 +233,9 @@ async def search_users_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
 async def invite_user_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     only(payload, ("email", *_CHANGES), "user.invite")
     address = email_address(payload.get("email"), "email")
-    body: Dict[str, Any] = {"email": address, "firstName": text(payload.get("first_name"), "first_name", _NAME),
-                            "lastName": text(payload.get("last_name"), "last_name", _NAME)}
-    for key in _TEXTS:
-        if payload.get(key) is not None:
-            body[key] = clearable(payload[key], key, _NAME)
-    if payload.get("profile") is None:
-        raise ValueError("profile is required: the profile's name (setup.profiles lists them)")
-
-    existing, profiles, teams, tenant = await asyncio.gather(
-        user_search([emails_rule([address])], operation="Find user by email"), list_profiles(),
-        list_teams() if payload.get("teams") is not None else asyncio.sleep(0, result=[]),
-        call("GET", _TENANT, "Read tenant settings"))
+    existing, form, profiles, teams, tenant = await asyncio.gather(
+        user_search([emails_rule([address])], operation="Find user by email"), _form("CREATE"), list_profiles(),
+        list_teams() if payload.get("teams") is not None else _no_rows(), call("GET", _TENANT, "Read tenant settings"))
     user = next((user for user in existing.get("content") or []
                  if isinstance(user, dict) and str(user.get("email") or "").casefold() == address), None)
     if user:
@@ -196,20 +244,21 @@ async def invite_user_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
             {"id": user.get("id"), "name": user.get("name"), "email": user.get("email"),
              "active": user.get("active", True) is not False},
         )
-    body["profileId"] = profile_named(profiles, payload["profile"])
+
+    # Kylas's user settings start as the tenant's own, as the form's do.
     tenant = tenant if isinstance(tenant, dict) else {}
-    body.update({sent: tenant.get(sent) for sent, _ in _SETTINGS.values() if tenant.get(sent) is not None})
-    await _settings(payload, body, {})
-    if not body.get("country"):
-        body["numberFormat"] = "INTERNATIONAL_NUMBER_FORMAT"  # sd-iam picks it from the country, which is unset
-    body["phoneNumbers"] = [_phone(payload["phone"], body.get("country"))] if payload.get("phone") else []
-    if payload.get("teams") is not None:
-        body["teams"] = _teams(payload["teams"], teams)
-    if payload.get("reporting_managers") is not None:
-        body["reportingManagers"] = _managers(await find_users(payload["reporting_managers"], "reporting_managers"))
+    body: Dict[str, Any] = {"email": address, **{
+        field["name"]: tenant[field["name"]] for field in form
+        if field.get("sends") == "code" and field.get("type") == "PICK_LIST" and tenant.get(field["name"]) is not None}}
+    take(payload, body, form, _FORM)
+    if not body.get("numberFormat"):  # as sd-iam sets it, which fails when there is no country
+        body["numberFormat"] = "INDIAN_NUMBER_FORMAT" if body.get("country") == "IN" else "INTERNATIONAL_NUMBER_FORMAT"
+    await _own(payload, body, profiles, teams)
+    check_required(body, form, _FORM, "invite the user in Kylas")
+    body.setdefault("phoneNumbers", [])  # sd-iam takes no user without the list
 
     invited = await call("POST", f"{_USERS}/invite", "Invite user", body)
-    return _summary(invited if isinstance(invited, dict) and invited.get("id") else body, profiles)
+    return _summary(invited if isinstance(invited, dict) and invited.get("id") else body, profiles, form)
 
 
 async def update_user_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -218,40 +267,18 @@ async def update_user_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"Nothing to change: give at least one of {', '.join(_CHANGES)}")
     if payload.get("phone") == "":
         raise ValueError("phone cannot be emptied: Kylas keeps at least one number for a user")
-    changes: Dict[str, Any] = {}
-    for key, sent in (("first_name", "firstName"), ("last_name", "lastName")):
-        if payload.get(key) is not None:
-            changes[sent] = text(payload[key], key, _NAME)
-    for key in _TEXTS:
-        if payload.get(key) is not None:
-            changes[key] = clearable(payload[key], key, _NAME)
 
-    user, profiles, teams = await asyncio.gather(
-        _user(payload.get("user")), list_profiles(),
-        list_teams() if payload.get("teams") is not None else asyncio.sleep(0, result=[]))
-    # The user as read; sd-iam ignores the read-only keys. Only teams changes shape: read as {id, name}, sent as ids.
-    body = {**user, "teams": [team.get("id") for team in user.get("teams") or [] if isinstance(team, dict)]}
-    before = json.dumps(body, sort_keys=True, default=str)
+    user, form, profiles, teams = await asyncio.gather(
+        _user(payload.get("user")), _form("EDIT"), list_profiles(),
+        list_teams() if payload.get("teams") is not None else _no_rows())
+    body = dict(user)  # as read: sd-iam ignores the read-only keys, and takes teams and managers as {id, name}
+    check_kept(take(payload, body, form, _FORM), form, _FORM)
+    await _own(payload, body, profiles, teams, user.get("id"))
 
-    body.update(changes)
-    if payload.get("profile") is not None:
-        body["profileId"] = profile_named(profiles, payload["profile"])
-    await _settings(payload, body, user)
-    if payload.get("phone") is not None:
-        numbers = [number for number in body.get("phoneNumbers") or [] if isinstance(number, dict)]
-        primary = next((i for i, number in enumerate(numbers) if number.get("primary")), 0)
-        others = [number for i, number in enumerate(numbers) if i != primary]
-        body["phoneNumbers"] = [_phone(payload["phone"], body.get("country")), *others]  # the main number replaced
-    if payload.get("teams") is not None:
-        body["teams"] = _teams(payload["teams"], teams)
-    if payload.get("reporting_managers") is not None:
-        body["reportingManagers"] = _managers(
-            await find_users(payload["reporting_managers"], "reporting_managers"), user.get("id"))
-
-    if json.dumps(body, sort_keys=True, default=str) == before:
-        return _summary(user, profiles)  # nothing differs from what Kylas has: no write
+    if unchanged(body, user):
+        return _summary(user, profiles, form)  # nothing differs from what Kylas has: no write
     saved = await call("PUT", f"{_USERS}/{user.get('id')}", "Update user", body)
-    return _summary(saved if isinstance(saved, dict) and saved.get("id") else {**user, **body}, profiles)
+    return _summary(saved if isinstance(saved, dict) and saved.get("id") else body, profiles, form)
 
 
 async def set_user_active_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -309,19 +336,19 @@ async def invite_user(
     reporting_managers: Optional[List[str]] = None,
     designation: Optional[str] = None,
     department: Optional[str] = None,
-    title: Optional[str] = None,
     timezone: Optional[str] = None,
     date_format: Optional[str] = None,
     language: Optional[str] = None,
     currency: Optional[str] = None,
     country: Optional[str] = None,
+    fields: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Invite a user: Kylas emails them and they take a seat. See the user.invite usage notes."""
     return json.dumps(await invite_user_logic({
         "email": email, "first_name": first_name, "last_name": last_name, "profile": profile, "phone": phone,
         "teams": teams, "reporting_managers": reporting_managers, "designation": designation,
-        "department": department, "title": title, "timezone": timezone, "date_format": date_format,
-        "language": language, "currency": currency, "country": country,
+        "department": department, "timezone": timezone, "date_format": date_format, "language": language,
+        "currency": currency, "country": country, "fields": fields,
     }))
 
 
@@ -336,19 +363,19 @@ async def update_user(
     reporting_managers: Optional[List[str]] = None,
     designation: Optional[str] = None,
     department: Optional[str] = None,
-    title: Optional[str] = None,
     timezone: Optional[str] = None,
     date_format: Optional[str] = None,
     language: Optional[str] = None,
     currency: Optional[str] = None,
     country: Optional[str] = None,
+    fields: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Change a user. See the user.update usage notes."""
     return json.dumps(await update_user_logic({
         "user": user, "first_name": first_name, "last_name": last_name, "profile": profile, "phone": phone,
         "teams": teams, "reporting_managers": reporting_managers, "designation": designation,
-        "department": department, "title": title, "timezone": timezone, "date_format": date_format,
-        "language": language, "currency": currency, "country": country,
+        "department": department, "timezone": timezone, "date_format": date_format, "language": language,
+        "currency": currency, "country": country, "fields": fields,
     }))
 
 

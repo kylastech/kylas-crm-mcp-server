@@ -25,7 +25,7 @@ LISTED = {"content": [
     {"id": 5, "name": "Empty", "active": True, "userCount": 0},
 ], "totalPages": 1}
 
-NORTH = {"id": 3, "name": "North Sales", "description": "North", "active": True, "customFieldValues": {"cfZone": "N"},
+NORTH = {"id": 3, "name": "North Sales", "description": "North", "active": True, "ownerId": 7, "userCount": 1,
          "users": [{"id": 21, "firstName": "Asha", "lastName": "Rao", "email": "asha@example.com", "active": True}]}
 
 USERS = {"content": [
@@ -129,8 +129,7 @@ async def test_update_renames_and_sends_the_rest_back_as_read():
     patcher, calls = _kylas()
     with patcher:
         result = await update_team_logic({"team": "north sales", "new_name": "North Region"})
-    assert _writes(calls) == [("PUT", "/v1/teams/3", {"name": "North Region", "description": "North",
-                                                       "customFieldValues": {"cfZone": "N"}})]
+    assert _writes(calls) == [("PUT", "/v1/teams/3", {**NORTH, "name": "North Region"})]
     assert result["name"] == "North Region" and result["members"][0]["email"] == "asha@example.com"
 
 

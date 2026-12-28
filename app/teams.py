@@ -17,13 +17,14 @@ team and user tools need them and app.users builds on this module.
 The *_logic functions take execute_request's payload and return a compact
 dict; errors are raised as in app.fields.
 """
+import asyncio
 import json
 import re
 from typing import Any, Dict, List, Optional
 
 from app.client import KylasAPIError
 from app.config_write import (READ_HINTS, WRITE_HINTS, AlreadyExistsError, call, clearable, flag, listing, norm,
-                               only, page_number, partial, text)
+                               only, page_number, partial, text, unchanged)
 from app.server import mcp
 
 _TEAMS = "/v1/teams"
@@ -38,9 +39,13 @@ _EMAIL = re.compile(r'(([^<>()\[\]\\.,;:\s@"]+(\.[^<>()\[\]\\.,;:\s@"]+)*)|(".+"
 
 # --- users, by email or id ---------------------------------------------------------------
 
+def user_name(user: Dict[str, Any]) -> str:
+    """A user's full name: the one Kylas gives, or first and last name (a team's users have no "name")."""
+    return user.get("name") or " ".join(filter(None, (user.get("firstName"), user.get("lastName"))))
+
+
 def _person(user: Dict[str, Any]) -> Dict[str, Any]:
-    name = user.get("name") or " ".join(filter(None, (user.get("firstName"), user.get("lastName"))))
-    return {"id": user.get("id"), "name": name, "email": user.get("email")}
+    return {"id": user.get("id"), "name": user_name(user), "email": user.get("email")}
 
 
 def email_address(value: Any, key: str) -> str:
@@ -97,10 +102,10 @@ async def find_users(wanted: Any, key: str) -> List[Dict[str, Any]]:
     missing = [address for address in unique if address not in by_email]
     if missing:
         raise ValueError(f"{key}: no user has the email {', '.join(missing)}")
-    users = [by_email[address] for address in unique]
-    for user_id in dict.fromkeys(ids):
-        user = await call("GET", f"{_USERS}/{user_id}", "Read user")
-        users.append(user if isinstance(user, dict) else {"id": user_id})
+    unique_ids = list(dict.fromkeys(ids))
+    read = await asyncio.gather(*(call("GET", f"{_USERS}/{user_id}", "Read user") for user_id in unique_ids))
+    users = [by_email[address] for address in unique] + [
+        user if isinstance(user, dict) else {"id": user_id} for user_id, user in zip(unique_ids, read)]
     return list({user.get("id"): user for user in users}.values())
 
 
@@ -220,10 +225,10 @@ async def update_team_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
             raise ValueError(f"Team {team.get('name')!r} is turned off; turn it on with team.set_active "
                              "before adding members")
 
-    body = {"name": new_name or team.get("name"),
-            "description": new_description if payload.get("description") is not None else team.get("description"),
-            "customFieldValues": team.get("customFieldValues")}
-    if (body["name"], body["description"]) != (team.get("name"), team.get("description")):
+    body = {**team, "name": new_name or team.get("name")}  # as read: sd-iam takes what it changes, ignores the rest
+    if payload.get("description") is not None:
+        body["description"] = new_description
+    if not unchanged(body, team):
         saved = await call("PUT", f"{_TEAMS}/{team_id}", "Update team", body)
         team = {**team, **(saved if isinstance(saved, dict) else body)}
     if added:

@@ -181,8 +181,9 @@ ON_THE_FORM = ("Description, HSN Or SAC Code, Country Of Origin, Category, Units
     ({"fields": {"Legacy Code": "X1"}}, "'Legacy Code' is turned off; turn it on with field.set_active first"),
     ({"fields": {"Manual": "x"}}, "fields: 'Manual' is a FILE field, which these tools do not set"),
     ({"fields": {"Product Images": ["a.png"]}}, "'Product Images' is a IMAGE field"),
-    ({"fields": {"Created At": "2026-12-23T00:00:00Z"}}, "'Created At' is set by Kylas itself"),
-    ({"fields": {"price": 5}}, "fields: give 'Price' as its own input"),
+    ({"fields": {"Created At": "2026-12-23T00:00:00Z"}},
+     "fields: 'Created At' is read-only on the caller's product form"),
+    ({"fields": {"price": 5}}, "fields: give 'Price' as the price input"),
     ({"fields": {"Brand": "x" * 51}}, "fields 'Brand' must be at most 50 characters; got 51"),
     ({"fields": {"Warranty Years": "ten"}}, "fields 'Warranty Years' must be a number"),
     ({"fields": {"Launch Date": "2026-12-23"}}, "fields 'Launch Date' takes a date-time with its UTC offset"),
@@ -214,7 +215,8 @@ async def test_create_names_the_fields_the_callers_form_requires():
     patcher, calls = _kylas(fields=_with(("category", "brand", "cfSku"), required=True))
     with patcher, pytest.raises(ValueError) as error:
         await create_product_logic({"name": "Solar Panel", "price": 1, "fields": {"Grade": "B"}})
-    assert str(error.value) == "The caller's product form requires Category, Brand, SKU: ask the user for them"
+    assert str(error.value) == ("The caller's product form requires Category (category), Brand, SKU: "
+                                "ask the user for them")
     assert _writes(calls) == []
 
 
