@@ -18,10 +18,9 @@ and two of its own:
 import math
 from dataclasses import dataclass
 from datetime import datetime
-from difflib import get_close_matches
 from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Set, Tuple, Union
 
-from app.config_write import flag, norm
+from app.config_write import choices, flag, norm
 from app.fields import picklist_options
 
 _TEXT_TYPES = ("TEXT_FIELD", "PARAGRAPH_TEXT", "RICH_TEXT", "URL")
@@ -56,14 +55,6 @@ def _empty(value: Any) -> bool:
 
 # --- checking values ---------------------------------------------------------------------
 
-def _choices(wanted: Any, names: List[str]) -> str:
-    """The options an error offers: every one, or for a long list the few closest to wanted."""
-    if len(names) > 30:
-        close = get_close_matches(str(wanted), names, n=5, cutoff=0.5)
-        return f"Closest: {', '.join(close)}" if close else f"{len(names)} options; none is close"
-    return f"Options: {', '.join(names) or 'none'}"
-
-
 def number(value: Any, key: str) -> Union[int, float]:
     try:
         result = None if isinstance(value, bool) else float(str(value).strip())
@@ -93,7 +84,7 @@ def option(options: List[Dict[str, Any]], wanted: Any, key: str, kept: Collectio
     if found is not None and (not found.get("disabled") or found.get("id") in kept or found.get("name") in kept):
         return found
     on = [shown(item) for item in options if not item.get("disabled")]
-    raise ValueError(f"{key}: {wanted!r} {'is turned off' if found else 'is not an option'}. {_choices(wanted, on)}")
+    raise ValueError(f"{key}: {wanted!r} {'is turned off' if found else 'is not an option'}. {choices(wanted, on)}")
 
 
 def _kept(current: Any) -> Set[Any]:

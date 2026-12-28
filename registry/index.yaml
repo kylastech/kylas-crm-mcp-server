@@ -33,6 +33,7 @@ buckets:
   - profile
   - team
   - user
+  - email_template
   - _meta
 
 intents:
@@ -49,4 +50,5 @@ intents:
   - set_active
   - invite
   - resend_invite
+  - variables
 

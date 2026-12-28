@@ -1,7 +1,8 @@
 """What the tools that change a tenant's configuration (fields, pipelines,
-products, profiles, teams, users) share: the Kylas call, the ALREADY_EXISTS
-answer, the payload checks each of them makes the same way, and the check
-that a save would change nothing."""
+products, profiles, teams, users, email templates) share: the Kylas call, the
+ALREADY_EXISTS answer, the payload checks each of them makes the same way,
+the options an error offers, and the check that a save would change nothing."""
+from difflib import get_close_matches
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.client import KylasAPIError, get_client, handle_api_response
@@ -54,6 +55,14 @@ def clearable(value: Any, key: str, limits: Tuple[int, int]) -> Optional[str]:
     if not low <= len(result) <= high:
         raise ValueError(f"{key} must be {low} to {high} characters; got {len(result)}")
     return result
+
+
+def choices(wanted: Any, names: List[str]) -> str:
+    """The options an error offers: every one, or for a long list the few closest to wanted."""
+    if len(names) > 30:
+        close = get_close_matches(str(wanted), names, n=5, cutoff=0.5)
+        return f"Closest: {', '.join(close)}" if close else f"{len(names)} options; none is close"
+    return f"Options: {', '.join(names) or 'none'}"
 
 
 def page_number(payload: Dict[str, Any]) -> int:
