@@ -89,7 +89,7 @@ async def _read(product_id: Any) -> Dict[str, Any]:
     return await read(f"{_PRODUCTS}/{product_id}", "Read product", f"No product has the id {product_id}")
 
 
-async def _find(wanted: Any) -> Dict[str, Any]:
+async def find_product(wanted: Any) -> Dict[str, Any]:
     """The product named wanted, or with id wanted, as Kylas returns it."""
     if isinstance(wanted, bool) or not norm(wanted):
         raise ValueError("product is required: the product's name or id")
@@ -189,7 +189,7 @@ async def update_product_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     new_name = text(payload["new_name"], "new_name", _NAME) if payload.get("new_name") is not None else None
     active = flag(payload, "active")
 
-    product, context = await asyncio.gather(_find(payload.get("product")), _context("edit"))
+    product, context = await asyncio.gather(find_product(payload.get("product")), _context("edit"))
     if new_name and norm(new_name) != norm(product.get("name")):
         others = [p for p in await _named(new_name) if p.get("id") != product.get("id")]
         if others:

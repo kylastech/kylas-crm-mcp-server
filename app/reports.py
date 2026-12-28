@@ -30,6 +30,7 @@ from dateutil import parser as dateutil_parser
 
 from app.config import DEFAULT_TIMEZONE, logger
 from app.client import KylasAPIError, _reset_api_call_count, get_client, handle_api_response
+from app.config_write import choices
 from app.helpers import _convert_date_value_to_utc
 from app.entities import _LARGE_COMPANY_PICKLISTS, _fetch_current_user, get_goal_details_raw
 
@@ -605,15 +606,18 @@ def get_report_config_instructions_logic(
 
 
 def _format_report_filter(entity: str, f: Dict[str, Any], requested: set, tenant_currency: Optional[str],
-                          op_sets: Optional[Dict[str, str]] = None) -> List[str]:
+                          op_sets: Optional[Dict[str, str]] = None,
+                          fields_call: str = 'build_payload("report.create", entity="{entity}", fields=["{field}"])',
+                          date_rules: str = "same rules as date_range") -> List[str]:
     """One filter's lines. With `op_sets` (operator list -> set name, filled in
-    as new lists appear) the filter names its operator set instead of listing it."""
+    as new lists appear) the filter names its operator set instead of listing it.
+    fields_call: the call that lists a large picklist's options; date_rules: a date filter's values."""
     fid = f.get("id") or ""
     field_type = f.get("fieldType") or ""
     supported, resolver = filter_support(f, entity)
     head = f"  • '{fid}' {f.get('header')} [{field_type}]"
     if not supported:
-        return [f"{head} — NOT SUPPORTED (can't be used in reports created here)"]
+        return [f"{head} — NOT SUPPORTED (can't be used here)"]
     ops = ", ".join(filter_operators_for(entity, f, tenant_currency))
     if op_sets is None:
         lines = [f"{head} — operators: {ops}"]
@@ -632,7 +636,7 @@ def _format_report_filter(entity: str, f: Dict[str, Any], requested: set, tenant
     if resolver:
         lines.append(f"     value: {_resolver_hint(entity, f, resolver)} Never guess ids.")
     elif field_type in _DATE_FIELD_TYPES:
-        lines.append("     value: same rules as date_range")
+        lines.append(f"     value: {date_rules}")
     elif field_type == "FORECASTING_TYPE":
         lines.append(f"     value: one of {', '.join(_FORECASTING_TYPES)}")
     elif field_type in ("PICK_LIST", "MULTI_PICKLIST", "TOGGLE", "CHECKBOX"):
@@ -642,7 +646,7 @@ def _format_report_filter(entity: str, f: Dict[str, Any], requested: set, tenant
             send = "true / false"
         if fid.strip().lower() in _REPORT_LARGE_PICKLISTS and fid.strip().lower() not in requested:
             lines.append(f"     value: {send}. {len(values)} options omitted to keep this reference compact.")
-            lines.append(f'     Call build_payload("report.create", entity="{entity}", fields=["{fid}"]) to get them. '
+            lines.append(f"     Call {fields_call.format(entity=entity, field=fid)} to get them. "
                          "Do NOT guess an option id or name.")
         elif field_type not in ("TOGGLE", "CHECKBOX"):
             lines.append(f"     value: {send}. Options label (id, 'name'): " + "; ".join(
@@ -752,8 +756,8 @@ def _resolve_option(flt: Dict[str, Any], raw: Any, label: str) -> Any:
         candidates = [v.get("id"), v.get("name"), v.get("displayName")]
         if any(c is not None and (c == raw or str(c).strip().lower() == str(raw).strip().lower()) for c in candidates):
             return v.get("name") if use_name else v.get("id")
-    hint = f'build_payload("report.create", entity=..., fields=["{flt.get("id")}"])' if values else "the config"
-    raise ValueError(f"{label}: {raw!r} is not an option of '{flt.get('id')}'. Check the options via {hint}.")
+    names = [str(v.get("displayName") or v.get("name")) for v in values]
+    raise ValueError(f"{label}: {raw!r} is not an option of '{flt.get('id')}'. {choices(raw, names)}")
 
 
 def _as_list(value: Any) -> List[Any]:
@@ -848,6 +852,102 @@ def _rule_value(entity: str, flt: Dict[str, Any], operator: str, value: Any, lab
 
 def _find(items: List[Dict[str, Any]], item_id: Any) -> Optional[Dict[str, Any]]:
     return next((i for i in items if i.get("id") == item_id), None)
+
+
+def filter_rules(
+    entity: str, filters: List[Dict[str, Any]], specs: Any, date_field: Dict[str, Any], date_key: str,
+    timezone: str, tenant_currency: Optional[str], notes: List[str], preset: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """specs [{field, operator, value}] as Kylas's report rules (a goal's filters are the same), each
+    checked against the entity's filters (operators, value format) as sd-ui's filter form checks it:
+    a team filter's user field set to "is set" (noted), a filter's required filters present.
+    date_field: the field the range is on (date_key names it), which may not also be a filter;
+    preset: rules already set (a goal report's), which specs may not change."""
+    preset = preset or []
+    raw_filters = specs or []
+    _require(isinstance(raw_filters, list), "filters must be a list of {field, operator, value}.")
+    rules = []
+    used = set()
+    for i, spec in enumerate(raw_filters):
+        label = f"filters[{i}]"
+        _require(isinstance(spec, dict) and spec.get("field") and spec.get("operator"),
+                 f"{label} needs field and operator.")
+        flt = _find(filters, spec["field"])
+        _require(flt is not None, f"{label}: '{spec['field']}' is not a filter of {entity}.")
+        label = f"{label} ('{flt['id']}')"
+        _require(all(g["id"] != flt["id"] for g in preset),
+                 f"{label}: this filter is set by the goal and can't be changed.")
+        _require(flt["id"] != date_field["id"],
+                 f"{label}: this field is already the {date_key} field; it cannot also be a filter.")
+        _require(flt["id"] not in used, f"{label}: each field can be filtered only once.")
+        used.add(flt["id"])
+        supported, _resolver = filter_support(flt, entity)
+        _require(supported, f"{label}: filtering on this field is not supported here.")
+        operator = str(spec["operator"]).strip().lower()
+        if flt.get("fieldType") in _DATE_FIELD_TYPES:
+            parts = _date_rule_parts(entity, flt, operator, spec.get("value"), spec, timezone, tenant_currency, label)
+        else:
+            allowed = filter_operators_for(entity, flt, tenant_currency)
+            _require(operator in allowed, f"{label}: operator '{operator}' not allowed. Allowed: {', '.join(allowed)}.")
+            parts = {"value": _rule_value(entity, flt, operator, spec.get("value"), label)}
+        rules.append({
+            "operator": operator,
+            "id": flt["id"],
+            "field": flt["id"],
+            "fieldInputType": flt.get("fieldType"),
+            "type": rule_type_for(flt),
+            "value": parts.get("value"),
+            "from": parts.get("from"),
+            "to": parts.get("to"),
+            # sd-report applies a team filter only with property "teams" + its primaryField.
+            "property": "teams" if flt.get("fieldType") == "ENTITY_FIELDS" else None,
+            "primaryField": flt.get("primaryField") or None,
+        })
+
+    if preset:
+        rules = preset + rules
+        used.update(g["id"] for g in preset)
+
+    # --- Team ("…Fields") filters: their user field must be "is set" (ReportFilters.tsx:183-216) ---
+    for rule in [r for r in rules if r["fieldInputType"] == "ENTITY_FIELDS"]:
+        primary = rule["primaryField"]
+        existing = next((r for r in rules if r["id"] == primary), None)
+        if existing is None:
+            primary_filter = _find(filters, primary)
+            _require(primary_filter is not None,
+                     f"Filter '{rule['id']}' needs filter '{primary}', which is not available.")
+            rules.append({
+                "operator": "is_not_null", "id": primary, "field": primary,
+                "fieldInputType": primary_filter.get("fieldType"), "type": rule_type_for(primary_filter),
+                "value": None, "from": None, "to": None, "property": None,
+                "primaryField": primary_filter.get("primaryField") or None,
+            })
+            used.add(primary)
+            notes.append(f"Added filter '{primary} is_not_null', required by the team filter '{rule['id']}'.")
+        elif existing["operator"] != "is_not_null":
+            existing.update({"operator": "is_not_null", "value": None})
+            notes.append(f"Filter '{primary}' changed to is_not_null — the web app forces this when the "
+                         f"team filter '{rule['id']}' is used.")
+
+    for rule in list(rules):
+        flt = _find(filters, rule["id"])
+        parent = _RELATED_FIELD_PARENT.get(rule["id"])
+        for req in list((flt or {}).get("requiredFilters") or []) + ([parent] if parent else []):
+            _require(req in used, f"Filter '{rule['id']}' requires a '{req}' filter — add it to filters.")
+    pipeline_rule = next((r for r in rules if r["id"] == "pipeline"), None)
+    if pipeline_rule and any(_RELATED_FIELD_PARENT.get(r["id"]) == "pipeline" for r in rules):
+        _require(pipeline_rule["operator"] in ("equal", "in"),
+                 "When filtering on a pipeline stage/reason, the 'pipeline' filter must use 'equal' or 'in'.")
+    campaign_rule = next((r for r in rules if r["id"] == "campaignActivities"), None)
+    if campaign_rule and any(r["id"] == "activities" for r in rules):
+        _require(campaign_rule["operator"] == "equal",
+                 "When filtering on campaign activities, the 'campaignActivities' filter must use 'equal' "
+                 "(one campaign).")
+    if entity == "task":
+        associated = [r["id"] for r in rules if r["id"] in _TASK_ASSOCIATED_FILTERS]
+        _require(len(associated) <= 1,
+                 f"Task reports allow only one associated-entity filter at a time; got {', '.join(associated)}.")
+    return rules
 
 
 def build_report_body(
@@ -1044,67 +1144,9 @@ def build_report_body(
     }
 
     # --- Filters ---
-    raw_filters = payload.get("filters") or []
-    _require(isinstance(raw_filters, list), "filters must be a list of {field, operator, value}.")
-    rules = []
-    used = set()
-    for i, spec in enumerate(raw_filters):
-        label = f"filters[{i}]"
-        _require(isinstance(spec, dict) and spec.get("field") and spec.get("operator"), f"{label} needs field and operator.")
-        flt = _find(filters, spec["field"])
-        _require(flt is not None, f"{label}: '{spec['field']}' is not a filter of {entity}.")
-        label = f"{label} ('{flt['id']}')"
-        _require(all(g["id"] != flt["id"] for g in goal_filter_rules),
-                 f"{label}: this filter is set by the goal and can't be changed.")
-        _require(flt["id"] != date_field["id"], f"{label}: this field is already the date_range field; it cannot also be a filter.")
-        _require(flt["id"] not in used, f"{label}: each field can be filtered only once.")
-        used.add(flt["id"])
-        supported, _resolver = filter_support(flt, entity)
-        _require(supported, f"{label}: filtering on this field is not supported for reports created here.")
-        operator = str(spec["operator"]).strip().lower()
-        if flt.get("fieldType") in _DATE_FIELD_TYPES:
-            parts = _date_rule_parts(entity, flt, operator, spec.get("value"), spec, timezone, tenant_currency, label)
-        else:
-            allowed = filter_operators_for(entity, flt, tenant_currency)
-            _require(operator in allowed, f"{label}: operator '{operator}' not allowed. Allowed: {', '.join(allowed)}.")
-            parts = {"value": _rule_value(entity, flt, operator, spec.get("value"), label)}
-        rules.append({
-            "operator": operator,
-            "id": flt["id"],
-            "field": flt["id"],
-            "fieldInputType": flt.get("fieldType"),
-            "type": rule_type_for(flt),
-            "value": parts.get("value"),
-            "from": parts.get("from"),
-            "to": parts.get("to"),
-            # sd-report applies a team filter only with property "teams" + its primaryField.
-            "property": "teams" if flt.get("fieldType") == "ENTITY_FIELDS" else None,
-            "primaryField": flt.get("primaryField") or None,
-        })
-
-    if goal_filter_rules:
-        rules = goal_filter_rules + rules
-        used.update(g["id"] for g in goal_filter_rules)
-
-    # --- Team ("…Fields") filters: their user field must be "is set" (ReportFilters.tsx:183-216) ---
-    for rule in [r for r in rules if r["fieldInputType"] == "ENTITY_FIELDS"]:
-        primary = rule["primaryField"]
-        existing = next((r for r in rules if r["id"] == primary), None)
-        if existing is None:
-            primary_filter = _find(filters, primary)
-            _require(primary_filter is not None, f"Filter '{rule['id']}' needs filter '{primary}', which is not available.")
-            rules.append({
-                "operator": "is_not_null", "id": primary, "field": primary,
-                "fieldInputType": primary_filter.get("fieldType"), "type": rule_type_for(primary_filter),
-                "value": None, "from": None, "to": None, "property": None,
-                "primaryField": primary_filter.get("primaryField") or None,
-            })
-            used.add(primary)
-            notes.append(f"Added filter '{primary} is_not_null', required by the team filter '{rule['id']}'.")
-        elif existing["operator"] != "is_not_null":
-            existing.update({"operator": "is_not_null", "value": None})
-            notes.append(f"Filter '{primary}' changed to is_not_null — the web app forces this when the "
-                         f"team filter '{rule['id']}' is used.")
+    rules = filter_rules(entity, filters, payload.get("filters"), date_field, "date_range", timezone, tenant_currency,
+                         notes, goal_filter_rules)
+    used = {rule["id"] for rule in rules}
 
     # --- Required filters (dimension + filter dependencies) ---
     for position, dim in enumerate(group_dimensions):
@@ -1128,23 +1170,7 @@ def build_report_body(
                 continue
             _require(req in used, f"Grouping by '{dim['id']}' requires a '{req}' filter — add it to filters"
                      f"{' (or group by ' + repr(req) + ' before it)' if multi else ''}.")
-    for rule in list(rules):
-        flt = _find(filters, rule["id"])
-        parent = _RELATED_FIELD_PARENT.get(rule["id"])
-        for req in list((flt or {}).get("requiredFilters") or []) + ([parent] if parent else []):
-            _require(req in used, f"Filter '{rule['id']}' requires a '{req}' filter — add it to filters.")
     pipeline_rule = next((r for r in rules if r["id"] == "pipeline"), None)
-    if pipeline_rule and any(_RELATED_FIELD_PARENT.get(r["id"]) == "pipeline" for r in rules):
-        _require(pipeline_rule["operator"] in ("equal", "in"),
-                 "When filtering on a pipeline stage/reason, the 'pipeline' filter must use 'equal' or 'in'.")
-    campaign_rule = next((r for r in rules if r["id"] == "campaignActivities"), None)
-    if campaign_rule and any(r["id"] == "activities" for r in rules):
-        _require(campaign_rule["operator"] == "equal",
-                 "When filtering on campaign activities, the 'campaignActivities' filter must use 'equal' (one campaign).")
-    if entity == "task":
-        associated = [r["id"] for r in rules if r["id"] in _TASK_ASSOCIATED_FILTERS]
-        _require(len(associated) <= 1,
-                 f"Task reports allow only one associated-entity filter at a time; got {', '.join(associated)}.")
     if funnel:
         # sd-report validatePipelineFilterForFunnelReport: one pipeline, operator equal.
         _require(pipeline_rule is not None and pipeline_rule["operator"] == "equal" and not isinstance(pipeline_rule["value"], list),

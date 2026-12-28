@@ -1,0 +1,110 @@
+# registry/goal.yaml
+#
+# Goals: the choices a goal takes; find them, create them, change them, turn
+# them on or off. Same split as field.yaml: this file says what each operation
+# is and how to use it; the request schema is the hidden tool's own inputSchema
+# in app/goals.py, and execute_request sends each id to its function in
+# _SETUP_ROUTERS (app/tools.py). The ids return a compact JSON object under
+# "data": {"id", "name", "entity", "dimension", "metric", "frequency", "total",
+# "active"}; goal.create answers {"id", "name", "entity", "total", "active",
+# "report_id"} and, with update, "notes" on filters it added. goal.search
+# returns {"count", "total", "page", "total_pages", "goals": [...]};
+# goal.options returns {"entity", "dimensions", "date_fields", "frequencies",
+# "operator_sets", "filters"}. goal.lookup and goal.details (_meta.yaml) stay
+# the reads for reports.
+
+- id: goal.options
+  bucket: goal
+  intent: options
+  method: GET
+  path: /v1/reports/goals/config/{entity}s
+  dynamic_fields: false
+  description: "The dimensions, metrics, date fields, frequencies and filters a goal of an entity can take."
+  usage_notes: >
+    entity: lead, deal, meeting or call (goals exist only for these). The
+    tenant's own choices, as Kylas's goal form offers them: dimensions (whose
+    targets the goal sets: "users" of a user field such as ownerId, or
+    "products") each with the metrics it takes ({type, field, label}),
+    date_fields (the date that puts a record in a period), frequencies, and
+    filters (one line each: field, label, type, operators or their set in
+    operator_sets, and the value it takes). Large picklist filters list no
+    options unless named in fields (e.g. fields: ["source"]). Call it before
+    goal.create, and use only what it lists.
+  example: {entity: "lead"}
+
+- id: goal.search
+  bucket: goal
+  intent: search
+  method: POST
+  path: /v1/reports/goals/search
+  dynamic_fields: false
+  description: "Find goals by name, entity, on or off."
+  usage_notes: >
+    Every filter given must match; none lists every goal the caller can see,
+    on and off (goal.lookup lists only the ones on). text: part of the goal's
+    name (case ignored). entity: lead, deal, meeting or call. active: true for
+    goals that are on, false for those turned off. One page of 50, by name;
+    page is 0-based, and total_pages says whether there are more: fetch the
+    next page only when asked.
+  example: {entity: "deal", active: true}
+
+- id: goal.create
+  bucket: goal
+  intent: create
+  method: POST
+  path: /v1/reports/goals
+  dynamic_fields: false
+  description: "Create a goal: targets per user or product for a metric of an entity, per period."
+  usage_notes: >
+    Call goal.options for the entity first, and take every choice from it.
+    name: 3 to 255 characters, not another goal's (case ignored). description:
+    up to 255 characters. entity: lead, deal, meeting or call; it cannot
+    change later. dimension: whose targets these are, a dimension's field or
+    label (e.g. ownerId). metric: {type, field} that dimension lists (e.g.
+    {type: COUNT, field: id} counts records; {type: SUM, field: estimatedValue}
+    adds up a value). date_field: the date that puts a record in a period
+    (default createdAt). frequency: DAILY, WEEKLY, MONTHLY, QUARTERLY or
+    ANNUALLY. targets: one for each user ({user: email or id, value}) or, for
+    the products dimension, each product ({product: name or id, value}); each
+    value above 0, and the goal's total is their sum. owners: the users who
+    answer for the goal, by email or id (default: the caller; [] for none).
+    show_others_progress: whether the users with targets see each other's
+    progress (default true). filters (optional): [{field, operator, value}]
+    from goal.options' filters, each value as its line there says; a goal
+    keeps no time of day, so no from or to. Kylas notifies the users with targets and the
+    owners, and makes a Goal vs Achievement report for the goal
+    (report_id). If a goal with this name already exists the answer is error
+    ALREADY_EXISTS with error.existing: use it (change it with goal.update),
+    do not create another.
+  example: {name: "Monthly new leads", entity: "lead", dimension: "ownerId", metric: {type: "COUNT", field: "id"}, frequency: "MONTHLY", targets: [{user: "asha@example.com", value: 40}, {user: "ravi@example.com", value: 30}]}
+
+- id: goal.update
+  bucket: goal
+  intent: update
+  method: PUT
+  path: /v1/reports/goals/{id}
+  dynamic_fields: false
+  description: "Change a goal: its name, targets, owners, metric, frequency, date field or filters."
+  usage_notes: >
+    goal: the goal's current name or id. Give only what changes, each as for
+    goal.create; the rest stays as it is. new_name: 3 to 255 characters, not
+    another goal's. targets, owners and filters replace the whole list
+    (filters: [] removes them all; owners: [] leaves none). A new dimension
+    needs new targets, and its metric must be one the dimension lists. The
+    entity cannot change: create a goal for the other entity instead. As in
+    Kylas, a goal that is off cannot be changed: turn it on with
+    goal.set_active first. An update that changes nothing sends nothing.
+  example: {goal: "Monthly new leads", targets: [{user: "asha@example.com", value: 50}, {user: "ravi@example.com", value: 35}]}
+
+- id: goal.set_active
+  bucket: goal
+  intent: set_active
+  method: PUT
+  path: /v1/reports/goals/{id}/activate
+  dynamic_fields: false
+  description: "Turn a goal on or off."
+  usage_notes: >
+    goal: the goal's name or id. active: true turns it on, false turns it
+    off. A goal already so is left as it is. Goals that are on count toward
+    the plan's goal limit.
+  example: {goal: "Monthly new leads", active: false}

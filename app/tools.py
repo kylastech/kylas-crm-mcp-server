@@ -30,6 +30,8 @@ from app.email_templates import (create_email_template_logic, email_template_var
                                  search_email_templates_logic, set_email_template_active_logic,
                                  update_email_template_logic)
 from app.fields import create_field_logic, set_field_active_logic, update_field_logic
+from app.goals import (create_goal_logic, goal_options_logic, search_goals_logic, set_goal_active_logic,
+                       update_goal_logic)
 from app.pipelines import create_pipeline_logic, set_pipeline_active_logic, update_pipeline_logic
 from app.products import create_product_logic, update_product_logic
 from app.profiles import create_profile_logic, update_profile_logic
@@ -1410,7 +1412,7 @@ async def execute_request_tool(id: str, payload: Dict[str, Any]) -> ToolResult:
 _KYLAS_INVALID_JSON = "000004"
 
 # Registry intents whose execute_request only reads.
-_READ_ONLY_INTENTS = {"get", "search", "search_by_term", "search_idle", "lookup", "preview", "variables"}
+_READ_ONLY_INTENTS = {"get", "search", "search_by_term", "search_idle", "lookup", "preview", "variables", "options"}
 
 _REGISTRY_ONLY_TOOL_NAMES = {
     "list_tool", "build_payload", "execute_request",
@@ -1476,6 +1478,7 @@ for _name in (
     "search_users", "invite_user", "update_user", "set_user_active", "resend_user_invite",
     "list_email_template_variables", "search_email_templates", "create_email_template", "update_email_template",
     "set_email_template_active",
+    "list_goal_options", "search_goals", "create_goal", "update_goal", "set_goal_active",
     "add_note", "cancel_meeting", "delete_meeting",
 ):
     _snapshot_original_tool_parameters(_name)
@@ -1536,6 +1539,11 @@ _REGISTRY_ID_TO_META_TOOL: Dict[str, str] = {
     "email_template.create": "create_email_template",
     "email_template.update": "update_email_template",
     "email_template.set_active": "set_email_template_active",
+    "goal.options": "list_goal_options",
+    "goal.search": "search_goals",
+    "goal.create": "create_goal",
+    "goal.update": "update_goal",
+    "goal.set_active": "set_goal_active",
 }
 
 
@@ -1737,6 +1745,11 @@ _SETUP_ROUTERS: Dict[str, Any] = {
     "email_template.create": create_email_template_logic,
     "email_template.update": update_email_template_logic,
     "email_template.set_active": set_email_template_active_logic,
+    "goal.options": goal_options_logic,
+    "goal.search": search_goals_logic,
+    "goal.create": create_goal_logic,
+    "goal.update": update_goal_logic,
+    "goal.set_active": set_goal_active_logic,
 }
 
 
