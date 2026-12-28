@@ -38,7 +38,6 @@ from app.form_fields import Form, check_kept, check_required, number, option, ta
 from app.server import mcp
 
 _PRODUCTS = "/v1/products"
-_TENANT = "/v1/tenants"
 _SEARCH_PAGE = 30  # sd-product's largest page
 
 _NAME = (3, 255)
@@ -168,7 +167,7 @@ async def create_product_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
         )
     context, tenant = await asyncio.gather(
         _context("create"),
-        call("GET", _TENANT, "Read tenant settings") if payload.get("currency") is None else asyncio.sleep(0))
+        call("GET", "/v1/tenants", "Read tenant settings") if payload.get("currency") is None else asyncio.sleep(0))
     body: Dict[str, Any] = {"name": name, "price": {}, "isActive": active, "customFieldValues": {}}
     _apply(payload, body, context, tenant.get("currency") if isinstance(tenant, dict) else None)
     check_required(body, context["fields"], _FORM, "add the product in Kylas")

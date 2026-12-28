@@ -24,8 +24,6 @@ from typing import Any, Callable, Collection, Dict, List, Mapping, Optional, Set
 from app.config_write import flag, norm
 from app.fields import picklist_options
 
-_LISTED = 30  # options an error lists in full; a longer list gives the closest few
-
 _TEXT_TYPES = ("TEXT_FIELD", "PARAGRAPH_TEXT", "RICH_TEXT", "URL")
 _DATE_TYPES = ("DATE_PICKER", "DATETIME_PICKER")
 _FLAG_TYPES = ("CHECKBOX", "TOGGLE")
@@ -60,7 +58,7 @@ def _empty(value: Any) -> bool:
 
 def _choices(wanted: Any, names: List[str]) -> str:
     """The options an error offers: every one, or for a long list the few closest to wanted."""
-    if len(names) > _LISTED:
+    if len(names) > 30:
         close = get_close_matches(str(wanted), names, n=5, cutoff=0.5)
         return f"Closest: {', '.join(close)}" if close else f"{len(names)} options; none is close"
     return f"Options: {', '.join(names) or 'none'}"

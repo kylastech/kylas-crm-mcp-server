@@ -49,10 +49,6 @@ from app.server import mcp
 from app.teams import email_address, emails_rule, find_users, list_teams, rule, team_named, user_name, user_search
 
 _USERS = "/v1/users"
-_TENANT = "/v1/tenants"
-_LAYOUT = "/v1/ui/layouts/{mode}/USER"
-
-_TEXT = (1, 255)
 
 # email, profile, phone, teams and reporting managers have inputs of their own; the default form's other
 # fields have named inputs, set by type like any field in "fields".
@@ -90,7 +86,7 @@ def _layout_fields(items: Any) -> List[Dict[str, Any]]:
 
 async def _form(mode: str) -> List[Dict[str, Any]]:
     """The caller's user form: sd-config's user layout for mode, CREATE or EDIT."""
-    layout = await call("GET", _LAYOUT.format(mode=mode), "Read the user form")
+    layout = await call("GET", f"/v1/ui/layouts/{mode}/USER", "Read the user form")
     return _layout_fields(layout.get("layoutItems") if isinstance(layout, dict) else None)
 
 
@@ -202,7 +198,7 @@ async def search_users_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     active, accepted = flag(payload, "active"), flag(payload, "invite_accepted")
     rules = []
     if payload.get("text") is not None:
-        rules.append(rule("multi_field", "multi_field", text(payload["text"], "text", _TEXT), "multi_field"))
+        rules.append(rule("multi_field", "multi_field", text(payload["text"], "text", (1, 255)), "multi_field"))
     if payload.get("emails") is not None:
         if not isinstance(payload["emails"], (list, tuple)) or not payload["emails"]:
             raise ValueError(f"emails takes a list of email addresses; got {payload['emails']!r}")
@@ -235,7 +231,8 @@ async def invite_user_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     address = email_address(payload.get("email"), "email")
     existing, form, profiles, teams, tenant = await asyncio.gather(
         user_search([emails_rule([address])], operation="Find user by email"), _form("CREATE"), list_profiles(),
-        list_teams() if payload.get("teams") is not None else _no_rows(), call("GET", _TENANT, "Read tenant settings"))
+        list_teams() if payload.get("teams") is not None else _no_rows(),
+        call("GET", "/v1/tenants", "Read tenant settings"))
     user = next((user for user in existing.get("content") or []
                  if isinstance(user, dict) and str(user.get("email") or "").casefold() == address), None)
     if user:
