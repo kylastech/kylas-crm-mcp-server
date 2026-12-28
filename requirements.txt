@@ -5,6 +5,8 @@ phonenumbers>=8.13.0
 pydantic>=2.0.0
 python-dotenv>=1.0.0
 python-dateutil>=2.8.0
+# Tested 0.26 (a native library): its nesting limit is guarded in app/email_templates.py.
+css-inline>=0.26.0,<0.27
 # Required at runtime, not optional. python:3.11-slim (see Dockerfile) ships a
 # trimmed IANA database with the legacy "backward" aliases stripped:
 # ZoneInfo("Asia/Kolkata") resolves there, but ZoneInfo("Asia/Calcutta") raises.

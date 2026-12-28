@@ -1,6 +1,8 @@
-"""email_template.*: variables checked and sent in Kylas's own form, plain text made HTML, the
-whole template sent back on update (attachments kept), duplicates, turning on and off, the
-checks made before any write, and the wiring through list_tool / build_payload / execute_request."""
+"""email_template.*: variables checked and sent in Kylas's own form, plain text made HTML, HTML
+rebuilt (the editor's own kept as given, anything richer as its HTML block, a whole document
+unwrapped with its <style> put inline, markup that is not safe refused), the whole template sent
+back on update (attachments kept), duplicates, turning on and off, the checks made before any
+write, and the wiring through list_tool / build_payload / execute_request."""
 
 import json
 
@@ -126,15 +128,17 @@ async def test_create_sends_variables_in_kylas_form_and_plain_text_as_paragraphs
 
 
 @pytest.mark.asyncio
-async def test_create_keeps_html_and_reads_a_variable_through_markup_and_entities():
+async def test_create_keeps_the_editors_html_and_reads_a_variable_through_markup_and_entities():
     patcher, calls = _kylas()
     with patcher:
         await create_email_template_logic({
             "name": "Fresh", "category": "lead", "subject": "Hello {{lead.lastName}}",
-            "body": "<p style=\"color:#333\">{{Lead&nbsp;-&nbsp;First Name}} {{<b>Lead - R&amp;D Notes</b>}}</p>"})
+            "body": "<p>{{Lead&nbsp;-&nbsp;First Name}} {{<b>Lead - R&amp;D Notes</b>}}</p><ul><li><a "
+                    "href=\"https://kylas.io\">Site</a></li></ul>"})
     sent = _writes(calls)[0][2]
     assert sent["subject"] == "Hello {{lead.lastName}}"
-    assert sent["body"] == "<p style=\"color:#333\">{{lead.firstName}} {{lead.cfRdNotes}}</p>"
+    assert sent["body"] == ("<p>{{lead.firstName}} {{lead.cfRdNotes}}</p><ul><li><a href=\"https://kylas.io\">Site</a>"
+                            "</li></ul>")
 
 
 @pytest.mark.asyncio
@@ -177,6 +181,99 @@ async def test_create_checks_before_any_write(change, message):
     assert _writes(calls) == []
 
 
+SAFE_EMAIL = ('<table role="presentation" width="100%" cellpadding="0" style="background:url(\'https://x.io/bg.png\');'
+              'background-position:center"><tr><td align="left" style="color:#333">'
+              '<h2>Hi {{lead.firstName}}</h2><a href="https://kylas.io" target="_blank">Site</a> '
+              '<a href="mailto:sales@example.com">Mail</a> <a href="tel:+911234567890">Call</a>'
+              '<img src="https://x.io/logo.png" alt="Logo" width="120"></td></tr></table><p>a &lt; b, 3 < 4</p>')
+
+
+@pytest.mark.asyncio
+async def test_create_saves_html_richer_than_the_editors_as_its_html_block():
+    patcher, calls = _kylas()
+    with patcher:
+        await create_email_template_logic({"name": "Fresh", "category": "lead", "subject": "Hi", "body": SAFE_EMAIL})
+    assert _writes(calls)[0][2]["body"] == ('<div class="raw-html-embed">' + SAFE_EMAIL.replace("3 < 4", "3 &lt; 4")
+                                            + "</div>")
+
+
+WHOLE_DOCUMENT = """<!DOCTYPE html>
+<html><head><meta charset="UTF-8"><title>Welcome</title>
+<link href="https://fonts.googleapis.com/css?family=Inter" rel="stylesheet">
+<style>/* base */ body { font-family: Arial; color: #333 } .button { color: #fff; background: #06f }
+@media (max-width: 600px) { p { font-size: 14px } }</style></head>
+<body><!-- header --><h2>Welcome, {{Lead - First Name}}!</h2><p><a class="button" href="https://kylas.io">Book</a></p>
+</body></html>"""
+
+
+@pytest.mark.asyncio
+async def test_create_unwraps_a_whole_document_and_puts_its_style_inline():
+    patcher, calls = _kylas()
+    with patcher:
+        await create_email_template_logic({"name": "Fresh", "category": "lead", "subject": "Hi",
+                                           "body": WHOLE_DOCUMENT})
+    assert _writes(calls)[0][2]["body"] == (
+        '<div class="raw-html-embed"><div style="font-family: Arial;color: #333"><h2>Welcome, {{lead.firstName}}!</h2>'
+        '<p><a class="button" href="https://kylas.io" style="color: #fff;background: #06f;">Book</a></p></div></div>')
+
+
+@pytest.mark.asyncio
+async def test_create_closes_what_the_html_leaves_open_and_drops_what_it_closes_twice():
+    patcher, calls = _kylas()
+    with patcher:
+        await create_email_template_logic({"name": "Fresh", "category": "lead", "subject": "Hi",
+                                           "body": "</div><p>Hi <b>there</p></b></span><p>Bye"})
+    assert _writes(calls)[0][2]["body"] == "<p>Hi <b>there</b></p><p>Bye</p>"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body, found", [
+    ("<p>Hi</p><script>alert(1)</script>", "<script>"),
+    ("<SCRIPT>alert(1)</SCRIPT>", "<script>"),
+    ('<img src="https://x.io/a.png" onerror="alert(1)">', "onerror="),
+    ('<a href=" jav&#x61;\tscript:alert(1)">x</a>', 'href=" jav'),
+    ('<img src="data:image/png;base64,AAAA">', 'src="data:image/png'),
+    ('<p style="width:expression(alert(1))">x</p>', 'style="width:expression'),
+    ('<p style="background:url(javascript:alert(1))">x</p>', 'style="background:url(javascript'),
+    ('<div style="position:fixed;top:0;left:0">x</div>', 'style="position:fixed'),
+    ('<p style="color:\\72 ed">x</p>', "style="),
+    ("<style>p{color:red} /* x */ p{behavior:url(x.htc)}</style><p>x</p>", '<style> with "p{color:red}  p{behavior'),
+    ("<style>@import url(https://x.io/a.css);</style><p>x</p>", '<style> with "@import'),
+    ("<head><script>alert(1)</script></head><body><p>x</p></body>", "<script>"),
+    ('<body onload="alert(1)"><p>x</p></body>', "onload="),
+    ("<div>" * 101 + "x", "tags nested more than 100 deep"),
+    ("<iframe src='https://x.io'></iframe>", "<iframe>"),
+    ("<svg/onload=alert(1)>", "<svg>"),
+    ("<form><input name='q'></form>", "<form>, <input>"),
+    ('<a href="https://x.io" id="y" data-toggle="modal">x</a>', "id=, data-toggle="),
+    ("<p>x</p><script", "a tag left open at the end"),
+])
+async def test_create_refuses_markup_that_is_not_safe_before_any_write(body, found):
+    patcher, calls = _kylas()
+    with patcher, pytest.raises(ValueError) as error:
+        await create_email_template_logic({"name": "Fresh", "category": "lead", "subject": "Hi", "body": body})
+    assert str(error.value).startswith("body: a template may not have ") and found in str(error.value)
+    assert _writes(calls) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body, message", [
+    ("<p>" + "x" * 100_000 + "</p>", "body: at most 100000 characters; got 100007"),
+    ("<p>" + "&" * 60_000 + "</p>", "body: at most 100000 characters as saved (styles inline, text escaped); got"),
+    ("<style>p{font-family:" + "a" * 4_000 + "}</style>" + "<p>x</p>" * 1_000,
+     "body: at most 100000 characters as saved (styles inline, text escaped); got"),
+    ("<style>p{font-family:" + "a" * 50_000 + "}</style>" + "<p>x</p>" * 200,
+     "body: its <style> (50015 characters) is too big to copy into its 200 tags"),
+    ("<html><head><title>Hi</title></head><body> </body></html>", "body: it has nothing inside <body>"),
+])
+async def test_create_refuses_a_body_too_big_for_an_email_or_with_nothing_in_it(body, message):
+    patcher, calls = _kylas()
+    with patcher, pytest.raises(ValueError) as error:
+        await create_email_template_logic({"name": "Fresh", "category": "lead", "subject": "Hi", "body": body})
+    assert message in str(error.value)
+    assert _writes(calls) == []
+
+
 # --- email_template.update ---------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -188,6 +285,15 @@ async def test_update_sends_the_template_as_read_with_the_change_and_its_attachm
         "name": "Welcome", "category": "lead", "subject": "Hello {{lead.lastName}}",
         "body": "<p>Hi {{lead.firstName}, {if missing: there}},</p>", "attachments": [{"id": 31}]})]
     assert result == {"id": 7, "name": "Welcome lead", "category": "lead", "active": True}
+
+
+@pytest.mark.asyncio
+async def test_update_sends_a_saved_body_back_as_kylas_keeps_it():
+    made_in_kylas = {**WELCOME, "body": '<figure class="image"><img src="https://x.io/a.png"></figure>'}
+    patcher, calls = _kylas({("GET", "/v1/email-templates/7"): (200, made_in_kylas)})
+    with patcher:
+        await update_email_template_logic({"template": "Welcome", "subject": "Hello"})
+    assert _writes(calls)[0][2]["body"] == made_in_kylas["body"]
 
 
 @pytest.mark.asyncio

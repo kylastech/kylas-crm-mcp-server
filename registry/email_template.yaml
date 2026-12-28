@@ -53,9 +53,21 @@
   usage_notes: >
     name: 2 to 255 characters, not another template's (on or off, case
     ignored). category: lead, contact, deal, call_log, meeting or task; it
-    cannot change later. subject: one line. body: HTML (<p>, <b>, <a href>,
-    <ul>, inline styles), or plain text, whose paragraphs (blank-line
-    separated) become paragraphs. Subject and body take the category's
+    cannot change later. subject: one line. body: plain text, whose
+    paragraphs (blank-line separated) become paragraphs, or HTML, up to
+    100000 characters. For an everyday email use only p, br, h2-h4, b,
+    strong, i, em, u, s, ul, ol, li, a, img, blockquote and plain tables,
+    with no style or class: users can then edit it as normal text in Kylas.
+    A designed email may be a whole document: only what is inside <body> is
+    kept (head, comments and @media dropped), <style> rules are put inline,
+    and it is saved as one HTML block, which users edit as HTML. Tags
+    allowed: those above and div, span, font, h1-h6, sub, sup, pre, code,
+    hr, thead, tbody, tfoot, th, col, colgroup; links to http(s), mailto or
+    tel; images from http(s). Anything else is refused, naming it: scripts,
+    frames, forms, event handlers (onclick=), id/data- attributes, CSS with
+    @import, expression(), javascript:, position or url() other than
+    http(s), and tags nested more than 100 deep.
+    Subject and body take the category's
     variables, written as email_template.variables lists them:
     {{Lead - First Name}}, or with the text to put in when the record has no
     value, {{Lead - First Name}, {if missing: there}} (plain text, without

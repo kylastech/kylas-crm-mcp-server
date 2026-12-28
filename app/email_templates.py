@@ -11,8 +11,19 @@ not have with the closest it does, and sends each in Kylas's own form, which no 
 spacing or HTML inside it can break.
 
 A body with no HTML tags is plain text: its paragraphs become <p> and its other line breaks <br>,
-as the editor writes them. Kylas's update keeps only the attachments it is sent, so an update sends
-the template's own back; these tools add none (Kylas's form uploads them as files).
+as the editor writes them. HTML is read and rebuilt from what was read, so what is saved is what was
+checked. A whole document is fine: only what goes inside <body> is kept, with the <body>'s own style
+(<head>, comments and declarations are dropped), and <style> rules are put inline, as the editor
+does on save (a <style> left in would restyle the page a template is shown in). The markup must be
+safe wherever Kylas shows a template: the tags and attributes Kylas's own template preview keeps,
+links to http(s), mailto or tel, images from http(s), CSS that neither runs nor loads code nor
+leaves the template's box, nesting at most 100 deep, at most 100000 characters. Anything else is
+refused, naming it. Kylas's editor keeps only what it makes itself (paragraphs, h2-h4, bold,
+italic, lists, links, images, plain tables); a body with more is saved as the editor's HTML block
+(raw-html-embed), which the editor keeps as written and edits as HTML.
+
+Kylas's update keeps only the attachments it is sent, so an update sends the template's own back;
+these tools add none (Kylas's form uploads them as files).
 
 The *_logic functions take execute_request's payload and return a compact dict; errors are raised
 as in app.fields.
@@ -21,7 +32,10 @@ import asyncio
 import html
 import json
 import re
+from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional
+
+import css_inline
 
 from app.client import KylasAPIError
 from app.config_write import (READ_HINTS, WRITE_HINTS, AlreadyExistsError, call, choices, flag, listing, norm,
@@ -31,10 +45,21 @@ from app.server import mcp
 _TEMPLATES = "/v1/email-templates"
 _CATEGORIES = ("lead", "contact", "deal", "call_log", "meeting", "task")
 _NAME = (2, 255)
+_INLINER = css_inline.CSSInliner(load_remote_stylesheets=False)  # never fetches a URL
 
 # {{name}} or {{name}, {if missing: text}}, spaced as anyone types it
 _VARIABLE = re.compile(r"\{\{([^{}]*)\}(?:\s*,\s*\{\s*if missing\s*:([^{}]*)\})?\}", re.IGNORECASE)
-_TAG = re.compile(r"<[a-zA-Z!/][^>]*>")
+_TAG = re.compile(r"<[a-zA-Z!/][^<>]*>")  # [^<>]: each try stops at the next < (linear)
+
+# What Kylas's own template preview keeps (sd-ui's email sanitizer) less <style>, with the editor's
+# s, sub, sup: nothing that runs, frames, forms, event handlers.
+_SAFE_TAGS = frozenset(("a", "b", "blockquote", "br", "code", "col", "colgroup", "div", "em", "font", "h1", "h2",
+                        "h3", "h4", "h5", "h6", "hr", "i", "img", "li", "ol", "p", "pre", "s", "span", "strong",
+                        "sub", "sup", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "u", "ul"))
+# CSS that runs code, loads it from elsewhere, hides from this check (escapes, comments) or lifts the
+# template out of its box onto the page around it.
+_UNSAFE_STYLE = re.compile(r"expression\s*\(|javascript:|behavior\s*:|-moz-binding|@import|\\|/\*"
+                           r"|(?<![\w-])position\s*:|url\s*\((?!\s*['\"]?https?:)", re.IGNORECASE)
 
 
 def _category(value: Any) -> str:
@@ -96,12 +121,160 @@ def _kylas_text(value: str, variables: List[Dict[str, Any]], key: str, given: bo
     return _VARIABLE.sub(kylas_form, value)
 
 
-def _html(body: str) -> str:
-    """The body as HTML: as given when it has tags, else its paragraphs as the editor writes them."""
-    if _TAG.search(body):
-        return body
+def _paragraphs(text: str) -> str:
+    """Plain text as the editor writes it: its paragraphs as <p>, its other line breaks as <br>."""
     return "".join("<p>" + "<br>".join(html.escape(line.strip(), quote=False) for line in paragraph.splitlines())
-                   + "</p>" for paragraph in re.split(r"\n\s*\n", body))
+                   + "</p>" for paragraph in re.split(r"\n\s*\n", text))
+
+
+def _attribute(value: str) -> str:
+    """value written inside "...": quotes ' left as typed."""
+    return html.escape(value, quote=False).replace('"', "&quot;")
+
+
+class _Body(HTMLParser):
+    """Reads an HTML body and rebuilds, from what it read, what goes inside <body>: tags closed in
+    order; <head>, <title>, <meta>, <link>, comments and declarations dropped; <style> rules kept
+    apart (css). Notes the markup that is not safe to save (found: in order, once each) and whether
+    any is beyond what Kylas's editor keeps (rich)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: List[str] = []
+        self.found: Dict[str, None] = {}
+        self.rich = False
+        self.style = ""  # the <body>'s own
+        self.css: List[str] = []
+        self.tags = 0  # kept
+        self.open: List[str] = []
+        self._hidden = 0  # inside <head> or <title>: read, not kept
+        self._in_style = False
+
+    def _checked(self, attrs: List[Any]) -> Dict[str, str]:
+        kept: Dict[str, str] = {}
+        for name, value in attrs:
+            value = value or ""
+            schemes = ("http:", "https:", "mailto:", "tel:") if name == "href" else ("http:", "https:")
+            if name not in {"align", "alt", "aria-label", "bgcolor", "border", "cellpadding", "cellspacing", "class",
+                            "color", "colspan", "dir", "height", "href", "rel", "role", "rowspan", "src", "style",
+                            "target", "title", "valign", "width"}:  # as Kylas's template preview, less id, data-*
+                self.found[f"{name}="] = None
+            elif name in ("href", "src") and not re.sub(r"[\x00-\x20]", "", value).lower().startswith(schemes):
+                self.found[f'{name}="{value[:50]}"'] = None  # browsers skip spaces and controls in a scheme
+            elif name == "style" and _UNSAFE_STYLE.search(value):
+                self.found[f'style="{value[:50]}"'] = None
+            kept.setdefault(name, value)  # as browsers do, the first of a repeated attribute
+        return kept
+
+    def handle_starttag(self, tag: str, attrs: List[Any]) -> None:
+        if tag in ("html", "head", "title", "meta", "link"):
+            self._hidden += tag in ("head", "title")
+        elif tag == "body":
+            self._hidden = 0
+            self.style = self._checked(attrs).get("style", "")
+        elif tag == "style":
+            self._in_style = True
+        elif tag not in _SAFE_TAGS:
+            self.found[f"<{tag}>"] = None
+        else:
+            kept = self._checked(attrs)
+            if self._hidden:
+                return
+            # Kylas's editor (CKEditor, no general HTML support) drops what it does not make itself when a
+            # template is opened: a body with more is saved as its HTML block (raw-html-embed), kept as written.
+            self.rich = (self.rich or any(name not in ("alt", "href", "rel", "src", "target") for name in kept)
+                         or tag not in {"a", "b", "blockquote", "br", "em", "h2", "h3", "h4", "i", "img", "li", "ol",
+                                        "p", "s", "strong", "sub", "sup", "table", "tbody", "td", "th", "thead",
+                                        "tr", "u", "ul"})
+            self.tags += 1
+            if tag not in ("br", "col", "hr", "img"):  # the safe tags with no end tag
+                self.open.append(tag)
+                if len(self.open) > 100:
+                    self.found["tags nested more than 100 deep"] = None
+            self.parts.append(f"<{tag}" + "".join(f' {name}="{_attribute(value)}"' for name, value in kept.items())
+                              + ">")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("head", "title"):
+            self._hidden = max(self._hidden - 1, 0)
+        elif tag == "style":
+            self._in_style = False
+        elif tag not in _SAFE_TAGS and tag not in ("html", "body", "meta", "link"):
+            self.found[f"<{tag}>"] = None
+        elif not self._hidden and tag in self.open:  # closes it and any opened in it; else dropped
+            while True:
+                closed = self.open.pop()
+                self.parts.append(f"</{closed}>")
+                if closed == tag:
+                    break
+
+    def handle_data(self, data: str) -> None:
+        if self._in_style:
+            self.css.append(data)
+        elif not self._hidden:
+            self.parts.append(html.escape(data, quote=False))
+
+    def html(self) -> str:
+        """What was kept, with the tags still open closed."""
+        return "".join(self.parts + [f"</{tag}>" for tag in reversed(self.open)]).strip()
+
+
+def _read(value: str) -> _Body:
+    """value read through to the end."""
+    reader = _Body()
+    reader.feed(value)
+    reader.close()
+    return reader
+
+
+def _stylesheet(chunks: List[str]) -> str:
+    """The <style> rules without their comments (found with str.find: linear, whatever the text)."""
+    css, kept, start = "".join(chunks), [], 0
+    while (opening := css.find("/*", start)) != -1:
+        kept.append(css[start:opening])
+        closing = css.find("*/", opening + 2)
+        start = len(css) if closing == -1 else closing + 2
+    return "".join(kept) + css[start:]
+
+
+def _body(value: str) -> str:
+    """The body as Kylas keeps it: plain text as paragraphs; HTML rebuilt from what is read, refused
+    when any of it is not safe, <style> rules put inline (as Kylas's editor does on save), and saved
+    as the editor's HTML block when the editor would not keep it."""
+    if not _TAG.search(value):
+        return _paragraphs(value)
+    reader = _read(value)
+    if re.search(r"<[a-zA-Z!/?]", value[value.rfind(">") + 1:]):  # a tag the body ends in before closing it
+        reader.found["a tag left open at the end"] = None
+    css = _stylesheet(reader.css)
+    if unsafe := _UNSAFE_STYLE.search(css):
+        reader.found[f'<style> with "{css[max(unsafe.start() - 20, 0):unsafe.end() + 20].strip()}"'] = None
+    if reader.found:
+        raise ValueError(f"body: a template may not have {', '.join(reader.found)}. Give the email's HTML (a whole "
+                         "document is fine), with links to http(s), mailto or tel and images from http(s).")
+    if css.strip():
+        # Inlining copies a rule into each tag it matches: bounded before, so it cannot blow up.
+        if len(css) * reader.tags > 5_000_000:
+            raise ValueError(f"body: its <style> ({len(css)} characters) is too big to copy into its {reader.tags} "
+                             "tags; give fewer rules, or style the tags inline")
+        document = (f"<html><head><style>{css}</style></head><body style=\"{_attribute(reader.style)}\">"
+                    f"{reader.html()}</body></html>")  # balanced and at most 100 deep, as css_inline needs
+        try:
+            reader = _read(_INLINER.inline(document))  # read again: what is saved is what was checked
+        except css_inline.InlineError as error:
+            raise ValueError(f"body: its <style> could not be put inline: {error}") from None
+        if reader.found:
+            raise ValueError(f"body: with its <style> inline it has {', '.join(reader.found)}")
+    body = reader.html()
+    if not body:
+        raise ValueError("body: it has nothing inside <body>")
+    if reader.style:
+        body = f'<div style="{_attribute(reader.style)}">{body}</div>'
+    if reader.style or reader.rich:
+        body = f'<div class="raw-html-embed">{body}</div>'
+    if len(body) > 100_000:
+        raise ValueError(f"body: at most 100000 characters as saved (styles inline, text escaped); got {len(body)}")
+    return body
 
 
 def _texts(payload: Dict[str, Any], variables: List[Dict[str, Any]],
@@ -117,8 +290,10 @@ def _texts(payload: Dict[str, Any], variables: List[Dict[str, Any]],
         value = str(payload[key]).strip() if key == "body" else " ".join(str(payload[key]).split())
         if not value:
             raise ValueError(f"{key} cannot be empty")
+        if len(value) > 100_000:  # before anything reads it; Gmail cuts longer emails off
+            raise ValueError(f"{key}: at most 100000 characters; got {len(value)}")
         value = _kylas_text(value, variables, key, given=True, subject=key == "subject")
-        texts[key] = _html(value) if key == "body" else value
+        texts[key] = _body(value) if key == "body" else value
     return texts
 
 
