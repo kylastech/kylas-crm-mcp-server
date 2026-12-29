@@ -33,7 +33,8 @@ import json
 from typing import Any, Dict, List, Optional
 
 from app.client import KylasAPIError
-from app.config_write import WRITE_HINTS, AlreadyExistsError, call, flag, norm, only, partial, text, unchanged
+from app.config_write import (WRITE_HINTS, AlreadyExistsError, call, flag, norm, only, partial, read, text,
+                               unchanged)
 from app.form_fields import Form, check_kept, check_required, number, option, take, values
 from app.server import mcp
 
@@ -85,8 +86,7 @@ async def _named(name: str) -> List[Dict[str, Any]]:
 
 
 async def _read(product_id: Any) -> Dict[str, Any]:
-    data = await call("GET", f"{_PRODUCTS}/{product_id}", "Read product")
-    return data if isinstance(data, dict) else {}
+    return await read(f"{_PRODUCTS}/{product_id}", "Read product", f"No product has the id {product_id}")
 
 
 async def _find(wanted: Any) -> Dict[str, Any]:
@@ -176,7 +176,7 @@ async def create_product_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     product_id = created.get("id") if isinstance(created, dict) else None
     try:
         product = await _read(product_id)
-    except KylasAPIError as error:
+    except (KylasAPIError, ValueError) as error:
         raise partial(error, f"Product {name!r} was created (id {product_id})", "reading it back",
                       "Read it with product.lookup.") from error
     return _summary(product, context)

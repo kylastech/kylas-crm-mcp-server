@@ -39,7 +39,7 @@ import css_inline
 
 from app.client import KylasAPIError
 from app.config_write import (READ_HINTS, WRITE_HINTS, AlreadyExistsError, call, choices, flag, listing, norm,
-                               only, page_number, text)
+                               only, page_number, read, text)
 from app.server import mcp
 
 _TEMPLATES = "/v1/email-templates"
@@ -324,11 +324,14 @@ async def _find(wanted: Any, key: str) -> Dict[str, Any]:
     named = await _named(" ".join(str(wanted).split()))
     if named:
         return named
-    if str(wanted).strip().isdigit():
-        template = await call("GET", f"{_TEMPLATES}/{str(wanted).strip()}", "Read email template")
-        if isinstance(template, dict) and template.get("id"):
+    by_id = str(wanted).strip().isdigit()
+    missing = (f"{key}: no email template named {wanted!r}{' or with that id' if by_id else ''} "
+               "(email_template.search finds them)")
+    if by_id:
+        template = await read(f"{_TEMPLATES}/{str(wanted).strip()}", "Read email template", missing)
+        if template.get("id"):
             return template
-    raise ValueError(f"{key}: no email template named {wanted!r} (email_template.search finds them)")
+    raise ValueError(missing)
 
 
 def _code(error: KylasAPIError) -> Optional[str]:
@@ -396,9 +399,9 @@ async def update_email_template_logic(payload: Dict[str, Any]) -> Dict[str, Any]
         raise ValueError("Nothing to change: give at least one of new_name, subject, body")
     new_name = text(payload["new_name"], "new_name", _NAME) if payload.get("new_name") is not None else None
     found = await _find(payload.get("template"), "template")
-    read = asyncio.sleep(0, result=found) if "body" in found else \
+    reading = asyncio.sleep(0, result=found) if "body" in found else \
         call("GET", f"{_TEMPLATES}/{found.get('id')}", "Read email template")  # found by id: read already
-    template, clash = await asyncio.gather(read, _named(new_name) if new_name else asyncio.sleep(0))
+    template, clash = await asyncio.gather(reading, _named(new_name) if new_name else asyncio.sleep(0))
     template = template if isinstance(template, dict) else found
     if clash and clash.get("id") != template.get("id"):
         raise ValueError(f"Another email template is already named {clash.get('name')!r} (id {clash.get('id')})")
@@ -412,7 +415,13 @@ async def update_email_template_logic(payload: Dict[str, Any]) -> Dict[str, Any]
         return _summary(template)  # nothing changes: no call
     body["attachments"] = [{"id": attachment["id"]} for attachment in template.get("attachments") or []
                            if isinstance(attachment, dict) and attachment.get("id")]  # Kylas deletes any not sent
-    saved = await call("PUT", f"{_TEMPLATES}/{template.get('id')}", "Update email template", body)
+    try:
+        saved = await call("PUT", f"{_TEMPLATES}/{template.get('id')}", "Update email template", body)
+    except KylasAPIError as error:
+        if new_name and _code(error) == "01603011":  # the name is taken by a template the caller cannot see
+            raise ValueError(f"Another user's email template is already named {new_name!r}, one the caller "
+                             "cannot see: choose another name") from error
+        raise
     return _summary(saved if isinstance(saved, dict) and saved.get("id") else {**template, **body})
 
 

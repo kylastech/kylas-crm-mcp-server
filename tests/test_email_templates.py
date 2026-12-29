@@ -51,6 +51,7 @@ def _kylas(routes=None):
         ("GET", VARIABLES): (200, LEAD_VARIABLES),
         ("POST", SEARCH): (200, LISTED),
         ("GET", "/v1/email-templates/7"): (200, WELCOME),
+        ("GET", "/v1/email-templates/99"): (404, {"errorCode": "01602001"}),
         ("POST", "/v1/email-templates"): (201, {"id": 12}),
         ("PUT", "/v1/email-templates/7"): (200, {**WELCOME, "name": "Welcome lead"}),
         ("GET", "/v1/workflows/email/7/list"): (200, ["Lead nurture"]),
@@ -317,7 +318,8 @@ async def test_update_that_changes_nothing_sends_nothing():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("payload, message", [
     ({"template": "Welcome"}, "Nothing to change: give at least one of new_name, subject, body"),
-    ({"template": "Nope", "subject": "Hi"}, "template: no email template named 'Nope'"),
+    ({"template": "Nope", "subject": "Hi"}, "template: no email template named 'Nope' (email_template.search"),
+    ({"template": "99", "subject": "Hi"}, "template: no email template named '99' or with that id"),
     ({"template": "Welcome", "new_name": "Welcome back"},
      "Another email template is already named 'Welcome back' (id 8)"),
     ({"template": "Welcome", "category": "deal"}, "email_template.update does not set category"),
@@ -328,6 +330,15 @@ async def test_update_checks_before_any_write(payload, message):
         await update_email_template_logic(payload)
     assert message in str(error.value)
     assert _writes(calls) == []
+
+
+@pytest.mark.asyncio
+async def test_update_to_a_name_kylas_says_another_user_has_is_refused_clearly():
+    patcher, _ = _kylas({("PUT", "/v1/email-templates/7"): (400, {"errorCode": "01603011"})})
+    with patcher, pytest.raises(ValueError) as error:
+        await update_email_template_logic({"template": "Welcome", "new_name": "Welcome lead"})
+    assert str(error.value) == ("Another user's email template is already named 'Welcome lead', one the caller "
+                                "cannot see: choose another name")
 
 
 @pytest.mark.asyncio

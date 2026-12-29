@@ -5,6 +5,7 @@ build_payload / execute_request."""
 
 import json
 
+import httpx
 import pytest
 
 from app import tools
@@ -37,6 +38,7 @@ USERS = {"content": [
 def _kylas(routes=None):
     return fake_kylas({
         ("GET", TEAMS): (200, LISTED),
+        ("GET", "/v1/users/99"): (404, {"code": "000001", "message": "User not found"}),
         ("POST", SEARCH): (200, USERS),
         ("GET", "/v1/users/30"): (200, {"id": 30, "name": "Dev Shah", "email": "dev@example.com"}),
         ("POST", "/v1/teams"): (200, {"id": 9, "name": "West", "description": "West zone", "active": True}),
@@ -103,6 +105,7 @@ async def test_create_answers_already_exists_case_ignored():
      "members: 'Ravi Kumar' is not an email or a user id (user.search finds them by name)"),
     ({"name": "West", "members": ["nobody@example.com"]}, "members: no user has the email nobody@example.com"),
     ({"name": "West", "members": ["ravi@"]}, "members must be an email address"),
+    ({"name": "West", "members": [99]}, "members: no user has the id 99"),
     ({"name": "West", "active": False}, "team.create does not set active"),
 ])
 async def test_create_checks_before_any_write(payload, message):
@@ -120,6 +123,16 @@ async def test_a_failed_member_add_says_the_team_was_created():
         await create_team_logic({"name": "West", "members": ["ravi@example.com"]})
     assert "Team 'West' was created (id 9), but adding its members failed" in error.value.message
     assert error.value.status_code == 400
+
+
+@pytest.mark.asyncio
+async def test_no_answer_from_kylas_says_a_change_may_have_been_made():
+    patcher, _ = _kylas({("POST", "/v1/teams"): httpx.ReadTimeout("")})
+    with patcher:
+        result = json.loads(await execute_request("team.create", {"name": "West"}))
+    assert result["ok"] is False and result["error"]["code"] == "KYLAS_ERROR"
+    assert result["error"]["message"] == ("Create team failed: Kylas did not answer (ReadTimeout). If this was a "
+                                          "change, it may have been made: check before trying again.")
 
 
 # --- team.update -------------------------------------------------------------------------
@@ -140,6 +153,22 @@ async def test_update_adds_only_new_members():
         result = await update_team_logic({"team": "3", "add_members": ["asha@example.com", "ravi@example.com"]})
     assert _writes(calls) == [("PUT", "/v1/teams/3/users", {"ids": [22]})]
     assert [m["id"] for m in result["members"]] == [21, 22]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_member_add_after_a_rename_says_the_rename_was_saved():
+    patcher, _ = _kylas({("PUT", "/v1/teams/3/users"): (400, {"code": "01601", "message": "assignment failed"})})
+    with patcher, pytest.raises(KylasAPIError) as error:
+        await update_team_logic({"team": "North Sales", "new_name": "North Region", "add_members": [30]})
+    assert "Team 'North Region' was saved (id 3), but adding its members failed" in error.value.message
+
+
+@pytest.mark.asyncio
+async def test_a_failed_member_add_alone_is_kylas_own_error():
+    patcher, _ = _kylas({("PUT", "/v1/teams/3/users"): (400, {"code": "01601", "message": "assignment failed"})})
+    with patcher, pytest.raises(KylasAPIError) as error:
+        await update_team_logic({"team": "North Sales", "add_members": [30]})
+    assert error.value.message == "Add team members failed: 400"
 
 
 @pytest.mark.asyncio
