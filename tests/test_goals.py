@@ -80,6 +80,7 @@ def _kylas(routes=None):
         ("GET", "/v1/reports/goals/config/deals"): (200, DEAL_CONFIG),
         ("POST", GOALS_SEARCH): (200, LISTED),
         ("GET", "/v1/reports/goals/5"): (200, GOAL),
+        ("GET", "/v1/reports/goals/99"): (404, {"errorCode": "01701004", "message": "Goal not found"}),
         ("POST", "/v1/reports/goals"): (200, {"id": 9, "name": "x", "defaultReportId": 901}),
         ("PUT", "/v1/reports/goals/5"): (200, GOAL),
         ("PUT", "/v1/reports/goals/5/deactivate"): (200, False),
@@ -326,7 +327,8 @@ async def test_update_reads_the_options_only_for_a_new_choice():
     ({"goal": "Weekly calls", "new_name": "Calls"}, "Goal 'Weekly calls' is off"),
     ({"goal": "Monthly new leads", "new_name": "weekly CALLS"}, "Another goal is already named 'Weekly calls'"),
     ({"goal": "Monthly new leads", "dimension": "createdBy"}, "targets is required with a new dimension"),
-    ({"goal": "Missing", "new_name": "x y z"}, "goal: no goal named 'Missing'"),
+    ({"goal": "Missing", "new_name": "x y z"}, "goal: no goal named 'Missing' (goal.search finds them)"),
+    ({"goal": "99", "new_name": "x y z"}, "goal: no goal named '99' or with that id"),
 ])
 async def test_update_checks_before_any_write(payload, message):
     with _kylas() as calls, pytest.raises(ValueError) as error:

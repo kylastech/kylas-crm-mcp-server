@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.config import DEFAULT_TIMEZONE
 from app.config_write import (READ_HINTS, WRITE_HINTS, AlreadyExistsError, call, choices, clearable, flag, listing,
-                               norm, only, page_number, text, unchanged)
+                               norm, only, page_number, read, text, unchanged)
 from app.entities import _fetch_current_user
 from app.helpers import _fetch_entity_labels
 from app.products import find_product
@@ -237,11 +237,13 @@ async def _find(wanted: Any, key: str) -> Dict[str, Any]:
     named = await _named(str(wanted).strip())
     if named:
         return named
-    if str(wanted).strip().isdigit():
-        goal = await call("GET", f"{_GOALS}/{str(wanted).strip()}", "Read goal")
-        if isinstance(goal, dict) and goal.get("id"):
+    by_id = str(wanted).strip().isdigit()
+    missing = f"{key}: no goal named {wanted!r}{' or with that id' if by_id else ''} (goal.search finds them)"
+    if by_id:
+        goal = await read(f"{_GOALS}/{str(wanted).strip()}", "Read goal", missing)
+        if goal.get("id"):
             return goal
-    raise ValueError(f"{key}: no goal named {wanted!r} (goal.search finds them)")
+    raise ValueError(missing)
 
 
 # --- goal.options / goal.search ----------------------------------------------------------
