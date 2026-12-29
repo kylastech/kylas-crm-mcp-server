@@ -723,7 +723,7 @@ async def test_execute_request_reports_a_bad_payload():
 
 
 def test_every_field_id_has_its_registry_entry_and_schema():
-    for endpoint_id in tools._SETUP_WRITE_ROUTERS:
+    for endpoint_id in tools._SETUP_ROUTERS:
         assert endpoint_id in tools._REGISTRY
         assert tools._REGISTRY_ID_TO_META_TOOL[endpoint_id] in tools._ORIGINAL_TOOL_PARAMETERS
 

@@ -3,11 +3,11 @@
 # Create and change products and services. Same split as field.yaml: this
 # file says what each operation is and how to use it; the request schema is
 # the hidden tool's own inputSchema in app/products.py, and execute_request
-# sends each id to its function in _SETUP_WRITE_ROUTERS (app/tools.py).
+# sends each id to its function in _SETUP_ROUTERS (app/tools.py).
 # Finding products stays with product.lookup (_meta). Both ids return a
 # compact JSON object under "data": {"id", "name", "active", "price",
-# "currency", "description"?, "hsn_sac_code"?, "country_of_origin"?,
-# "category"?, "units"?, "custom_fields"? {label: value}}.
+# "currency", "fields"? {label: value}}, "fields" holding every other field
+# on the caller's product form that has a value.
 
 - id: product.create
   bucket: product
@@ -15,27 +15,31 @@
   method: POST
   path: /v1/products
   dynamic_fields: false
-  description: "Create a product or service in the product catalogue, with its price, category, units and custom fields."
+  description: "Create a product or service in the product catalogue, with its price and any field on the product form."
   usage_notes: >
+    The fields are those of the caller's product form in Kylas (its own
+    labels; a field Kylas or the tenant adds to the form can be set too).
     name: 3 to 255 characters. price: 0 or more. currency: a code such as
     INR or USD, or its name; without it the tenant's own currency is used;
     only currencies turned on for the tenant are accepted. active: default
     true (a product that is off cannot be added to deals or quotations).
-    description: 3 to 2550 characters. hsn_sac_code: up to 255 characters.
-    country_of_origin: the country's name. category: one label from the
-    product Category field; units: labels from the product Units field. See
-    setup.fields with entity product for the category and unit options and
-    the custom fields. custom_fields: {field label: value}; text and URL
-    fields take text, number fields a number, checkbox fields true or
-    false, date and date-time fields an ISO 8601 date-time with its UTC
-    offset (datetime.parse_to_utc gives one), picklist fields an option
-    label. A field that is turned off cannot be set. If the tenant's
-    product form requires a field (custom or not) that is not given, the
-    answer says which: ask the user for it, do not invent a value. If a
-    product with this name already exists (on or off, case ignored) the
-    answer is error ALREADY_EXISTS with error.existing {id, name, active}:
-    use it (change it with product.update), do not create another.
-  example: {name: "Solar Panel 400W", price: 18500, currency: "INR", category: "Hardware", units: ["Piece"], hsn_sac_code: "8541", custom_fields: {"Warranty Years": 10}}
+    description, hsn_sac_code, country_of_origin, category and units set
+    those fields of the form: country_of_origin and category take one option
+    label, units a list of labels. fields: {field label: value} for any
+    other field on the form, standard or custom. Each value is checked by
+    its field's type: text fields take text within the field's length,
+    number fields a number, checkbox and toggle fields true or false, date
+    and date-time fields an ISO 8601 date-time with its UTC offset
+    (datetime.parse_to_utc gives one), picklist fields an option label,
+    multi-picklist fields a list of labels. A field that is turned off, not
+    on the form, set by Kylas itself (created at, ...) or of another type
+    (images, look-ups) cannot be set. If the form requires a field that is
+    not given, the answer says which: ask the user for it, do not invent a
+    value. If a product with this name already exists (on or off, case
+    ignored) the answer is error ALREADY_EXISTS with error.existing {id,
+    name, active}: use it (change it with product.update), do not create
+    another.
+  example: {name: "Solar Panel 400W", price: 18500, currency: "INR", category: "Hardware", units: ["Piece"], hsn_sac_code: "8541", fields: {"Warranty Years": 10}}
 
 - id: product.update
   bucket: product
@@ -43,17 +47,16 @@
   method: PUT
   path: /v1/products/{id}
   dynamic_fields: false
-  description: "Change a product or service: its name, price, currency, description, category, units, HSN/SAC code, country of origin, custom fields, or turn it on or off."
+  description: "Change a product or service: its name, price, currency, any field on the product form, or turn it on or off."
   usage_notes: >
     product: the product's current name, or its id when several products
     share the name (the answer then lists their ids). Give only what
     changes; everything else is sent back as it is. new_name, price,
-    currency, description, hsn_sac_code, country_of_origin, category and
-    custom_fields take the values product.create describes. units: the
-    full list of units after the change ([] removes them all). "" empties
-    description, hsn_sac_code, country_of_origin or category; a custom
-    field set to null or "" is emptied. A field the tenant's product form
+    currency, description, hsn_sac_code, country_of_origin, category, units
+    and fields take the values product.create describes; units and other
+    multi-picklist fields take the full list after the change ([] removes
+    them all). "" or null empties a field; a field the caller's product form
     requires cannot be emptied. active: false turns the product off, true
     turns it on; Kylas refuses turning off a product a lead capture form
     offers. An update that matches what Kylas has sends nothing.
-  example: {product: "Solar Panel 400W", price: 17900, custom_fields: {"Warranty Years": 12}, active: true}
+  example: {product: "Solar Panel 400W", price: 17900, fields: {"Warranty Years": 12}, active: true}

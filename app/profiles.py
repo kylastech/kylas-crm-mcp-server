@@ -166,7 +166,8 @@ def _check_needs(granted: Granted, catalogue: Dict[str, Any]) -> None:
 
 # --- reading Kylas -----------------------------------------------------------------------
 
-async def _profiles() -> List[Dict[str, Any]]:
+async def list_profiles() -> List[Dict[str, Any]]:
+    """Every profile, system ones included."""
     found: List[Dict[str, Any]] = []
     page = 0
     while True:
@@ -177,7 +178,7 @@ async def _profiles() -> List[Dict[str, Any]]:
             return found
 
 
-def _named(profiles: List[Dict[str, Any]], wanted: Any) -> Any:
+def profile_named(profiles: List[Dict[str, Any]], wanted: Any) -> Any:
     """The id of the one profile named wanted (case and spacing ignored)."""
     matches = [profile for profile in profiles if norm(profile.get("name")) == norm(wanted)]
     if not matches:
@@ -244,7 +245,7 @@ async def create_profile_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     if payload.get("permissions") is None:
         raise ValueError("permissions is required: {permission: [actions]}; {} makes a profile with no access")
 
-    profiles, data = await asyncio.gather(_profiles(), call("GET", _CATALOGUE, "Read the plan's permissions"))
+    profiles, data = await asyncio.gather(list_profiles(), call("GET", _CATALOGUE, "Read the plan's permissions"))
     taken = next((profile for profile in profiles if norm(profile.get("name")) == norm(name)), None)
     if taken:
         raise AlreadyExistsError(
@@ -275,8 +276,8 @@ async def update_profile_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
         raise ValueError("profile is required: the profile's name or id")
 
     by_id = isinstance(wanted, int) or str(wanted).strip().isdigit()
-    profiles = await _profiles() if new_name is not None or not by_id else []
-    profile_id = int(wanted) if by_id else _named(profiles, wanted)
+    profiles = await list_profiles() if new_name is not None or not by_id else []
+    profile_id = int(wanted) if by_id else profile_named(profiles, wanted)
     profile, data = await asyncio.gather(call("GET", f"{_PROFILES}/{profile_id}/permissions", "Read profile"),
                                          call("GET", _CATALOGUE, "Read the plan's permissions"))
     profile = profile if isinstance(profile, dict) else {}

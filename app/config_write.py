@@ -1,14 +1,15 @@
 """What the tools that change a tenant's configuration (fields, pipelines,
-products, profiles) share: the Kylas call, the ALREADY_EXISTS answer, and
-the payload checks each of them makes the same way."""
-from typing import Any, Dict, Optional, Tuple
+products, profiles, teams, users) share: the Kylas call, the ALREADY_EXISTS
+answer, the payload checks each of them makes the same way, and the check
+that a save would change nothing."""
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.client import KylasAPIError, get_client, handle_api_response
-
 
 # MCP tool hints for a write that adds; an update or a turn on/off adds
 # destructiveHint and idempotentHint.
 WRITE_HINTS = {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
+READ_HINTS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
 
 
 class AlreadyExistsError(Exception):
@@ -55,6 +56,22 @@ def clearable(value: Any, key: str, limits: Tuple[int, int]) -> Optional[str]:
     return result
 
 
+def page_number(payload: Dict[str, Any]) -> int:
+    """A search's page: 0-based, 0 when not given."""
+    page = payload.get("page")
+    if page is None:
+        return 0
+    if isinstance(page, bool) or not str(page).strip().isdigit():
+        raise ValueError(f"page must be a whole number from 0; got {page!r}")
+    return int(page)
+
+
+def listing(key: str, rows: List[Dict[str, Any]], data: Dict[str, Any], page: int) -> Dict[str, Any]:
+    """One page of a Kylas search, as a search tool answers: its rows under key, and where it is."""
+    return {"count": len(rows), "total": data.get("totalElements", len(rows)), "page": page,
+            "total_pages": data.get("totalPages", 1), key: rows}
+
+
 def flag(payload: Dict[str, Any], key: str) -> Optional[bool]:
     value = payload.get(key)
     if value is None or isinstance(value, bool):
@@ -72,6 +89,23 @@ def partial(error: Exception, done: str, step: str, fix: str) -> Exception:
     if isinstance(error, KylasAPIError):
         return KylasAPIError(message, error.status_code, error.response_body)
     return ValueError(message)
+
+
+def _canon(item: Any) -> Any:
+    """item as a save compares it: a reference (an option, a team) by its id, numbers as floats,
+    lists in any order, "" as None."""
+    if isinstance(item, dict):
+        return item.get("id") if "id" in item else {key: _canon(inner) for key, inner in item.items()}
+    if isinstance(item, list):
+        return sorted((_canon(inner) for inner in item), key=repr)
+    if isinstance(item, (int, float)) and not isinstance(item, bool):
+        return float(item)
+    return None if item == "" else item
+
+
+def unchanged(body: Dict[str, Any], record: Dict[str, Any]) -> bool:
+    """Whether saving body, the record as read with the asked changes, would change nothing Kylas has."""
+    return {key: _canon(item) for key, item in body.items()} == {key: _canon(item) for key, item in record.items()}
 
 
 async def call(method: str, path: str, operation: str, body: Optional[Dict[str, Any]] = None) -> Any:

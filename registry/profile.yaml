@@ -4,7 +4,7 @@
 # split as field.yaml: this file says what each operation is and how to use
 # it; the request schema is the hidden tool's own inputSchema in
 # app/profiles.py, and execute_request sends each id to its function in
-# _SETUP_WRITE_ROUTERS (app/tools.py). Reading profiles stays with
+# _SETUP_ROUTERS (app/tools.py). Reading profiles stays with
 # setup.profiles and setup.profile_details. Both ids return a compact JSON
 # object under "data": {"id", "name", "description"?, "permissions":
 # [{"name", "label", "actions": [action keys]}]}, listing the permissions
