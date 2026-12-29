@@ -26,6 +26,9 @@ from app.setup import (
     setup_usage_logic,
 )
 from app.config_write import AlreadyExistsError
+from app.email_templates import (create_email_template_logic, email_template_variables_logic,
+                                 search_email_templates_logic, set_email_template_active_logic,
+                                 update_email_template_logic)
 from app.fields import create_field_logic, set_field_active_logic, update_field_logic
 from app.pipelines import create_pipeline_logic, set_pipeline_active_logic, update_pipeline_logic
 from app.products import create_product_logic, update_product_logic
@@ -1407,7 +1410,7 @@ async def execute_request_tool(id: str, payload: Dict[str, Any]) -> ToolResult:
 _KYLAS_INVALID_JSON = "000004"
 
 # Registry intents whose execute_request only reads.
-_READ_ONLY_INTENTS = {"get", "search", "search_by_term", "search_idle", "lookup", "preview"}
+_READ_ONLY_INTENTS = {"get", "search", "search_by_term", "search_idle", "lookup", "preview", "variables"}
 
 _REGISTRY_ONLY_TOOL_NAMES = {
     "list_tool", "build_payload", "execute_request",
@@ -1471,6 +1474,8 @@ for _name in (
     "create_profile", "update_profile",
     "search_teams", "create_team", "update_team", "set_team_active",
     "search_users", "invite_user", "update_user", "set_user_active", "resend_user_invite",
+    "list_email_template_variables", "search_email_templates", "create_email_template", "update_email_template",
+    "set_email_template_active",
     "add_note", "cancel_meeting", "delete_meeting",
 ):
     _snapshot_original_tool_parameters(_name)
@@ -1526,6 +1531,11 @@ _REGISTRY_ID_TO_META_TOOL: Dict[str, str] = {
     "user.update": "update_user",
     "user.set_active": "set_user_active",
     "user.resend_invite": "resend_user_invite",
+    "email_template.variables": "list_email_template_variables",
+    "email_template.search": "search_email_templates",
+    "email_template.create": "create_email_template",
+    "email_template.update": "update_email_template",
+    "email_template.set_active": "set_email_template_active",
 }
 
 
@@ -1722,6 +1732,11 @@ _SETUP_ROUTERS: Dict[str, Any] = {
     "user.update": update_user_logic,
     "user.set_active": set_user_active_logic,
     "user.resend_invite": resend_invite_logic,
+    "email_template.variables": email_template_variables_logic,
+    "email_template.search": search_email_templates_logic,
+    "email_template.create": create_email_template_logic,
+    "email_template.update": update_email_template_logic,
+    "email_template.set_active": set_email_template_active_logic,
 }
 
 

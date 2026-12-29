@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from app.client import KylasAPIError
 from app.config_write import (READ_HINTS, WRITE_HINTS, AlreadyExistsError, call, clearable, flag, listing, norm,
-                               only, page_number, partial, text, unchanged)
+                               only, page_number, partial, read, text, unchanged)
 from app.server import mcp
 
 _TEAMS = "/v1/teams"
@@ -103,9 +103,10 @@ async def find_users(wanted: Any, key: str) -> List[Dict[str, Any]]:
     if missing:
         raise ValueError(f"{key}: no user has the email {', '.join(missing)}")
     unique_ids = list(dict.fromkeys(ids))
-    read = await asyncio.gather(*(call("GET", f"{_USERS}/{user_id}", "Read user") for user_id in unique_ids))
+    by_id = await asyncio.gather(*(read(f"{_USERS}/{user_id}", "Read user", f"{key}: no user has the id {user_id}")
+                                   for user_id in unique_ids))
     users = [by_email[address] for address in unique] + [
-        user if isinstance(user, dict) else {"id": user_id} for user_id, user in zip(unique_ids, read)]
+        user if user.get("id") else {"id": user_id} for user_id, user in zip(unique_ids, by_id)]
     return list({user.get("id"): user for user in users}.values())
 
 
@@ -228,11 +229,19 @@ async def update_team_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
     body = {**team, "name": new_name or team.get("name")}  # as read: sd-iam takes what it changes, ignores the rest
     if payload.get("description") is not None:
         body["description"] = new_description
-    if not unchanged(body, team):
+    saving = not unchanged(body, team)
+    if saving:
         saved = await call("PUT", f"{_TEAMS}/{team_id}", "Update team", body)
         team = {**team, **(saved if isinstance(saved, dict) else body)}
     if added:
-        await call("PUT", f"{_TEAMS}/{team_id}/users", "Add team members", {"ids": [user.get("id") for user in added]})
+        try:
+            await call("PUT", f"{_TEAMS}/{team_id}/users", "Add team members",
+                       {"ids": [user.get("id") for user in added]})
+        except KylasAPIError as error:
+            if not saving:
+                raise
+            raise partial(error, f"Team {team.get('name')!r} was saved (id {team_id})", "adding its members",
+                          "Add them with team.update add_members.") from error
     return _summary(team, members + added)
 
 

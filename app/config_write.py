@@ -1,10 +1,14 @@
 """What the tools that change a tenant's configuration (fields, pipelines,
-products, profiles, teams, users) share: the Kylas call, the ALREADY_EXISTS
-answer, the payload checks each of them makes the same way, and the check
-that a save would change nothing."""
+products, profiles, teams, users, email templates) share: the Kylas call, the
+ALREADY_EXISTS answer, the payload checks each of them makes the same way,
+the options an error offers, and the check that a save would change nothing."""
+from difflib import get_close_matches
 from typing import Any, Dict, List, Optional, Tuple
 
+import httpx
+
 from app.client import KylasAPIError, get_client, handle_api_response
+from app.config import logger
 
 # MCP tool hints for a write that adds; an update or a turn on/off adds
 # destructiveHint and idempotentHint.
@@ -54,6 +58,14 @@ def clearable(value: Any, key: str, limits: Tuple[int, int]) -> Optional[str]:
     if not low <= len(result) <= high:
         raise ValueError(f"{key} must be {low} to {high} characters; got {len(result)}")
     return result
+
+
+def choices(wanted: Any, names: List[str]) -> str:
+    """The options an error offers: every one, or for a long list the few closest to wanted."""
+    if len(names) > 30:
+        close = get_close_matches(str(wanted), names, n=5, cutoff=0.5)
+        return f"Closest: {', '.join(close)}" if close else f"{len(names)} options; none is close"
+    return f"Options: {', '.join(names) or 'none'}"
 
 
 def page_number(payload: Dict[str, Any]) -> int:
@@ -109,10 +121,28 @@ def unchanged(body: Dict[str, Any], record: Dict[str, Any]) -> bool:
 
 
 async def call(method: str, path: str, operation: str, body: Optional[Dict[str, Any]] = None) -> Any:
-    """One Kylas call; an empty success body (activate, delete) answers {}."""
+    """One Kylas call; an empty success body (activate, delete) answers {}. No answer from Kylas (a
+    timeout, a dropped connection) is logged and raised as a KylasAPIError saying a change may have
+    been made, since Kylas may have saved it before the answer was lost."""
     async with get_client() as client:
         send = getattr(client, method.lower())
-        response = await (send(path) if body is None else send(path, json=body))
+        try:
+            response = await (send(path) if body is None else send(path, json=body))
+        except httpx.TransportError as error:
+            logger.error("%s: no answer from Kylas (%s %s): %r", operation, method, path, error)
+            raise KylasAPIError(f"{operation} failed: Kylas did not answer ({type(error).__name__}). If this was "
+                                "a change, it may have been made: check before trying again.") from error
         if response.is_success and not response.content.strip():
             return {}
         return await handle_api_response(response, operation)
+
+
+async def read(path: str, operation: str, missing: str) -> Dict[str, Any]:
+    """One record read by id (GET path); none with that id (Kylas's 404) is refused with missing."""
+    try:
+        data = await call("GET", path, operation)
+    except KylasAPIError as error:
+        if error.status_code == 404:
+            raise ValueError(missing) from None
+        raise
+    return data if isinstance(data, dict) else {}

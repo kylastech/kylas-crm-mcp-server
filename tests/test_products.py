@@ -80,6 +80,7 @@ def _kylas(routes=None, fields=FIELDS, found=()):
         ("GET", "/v1/tenants"): (200, {"currency": "INR"}),
         ("POST", "/v1/products"): (200, {"id": 7}),
         ("GET", "/v1/products/7"): (200, READ),
+        ("GET", "/v1/products/99"): (404, {"errorCode": "022001", "message": "Product not found"}),
         ("PUT", "/v1/products/7"): (200, READ),
         **(routes or {}),
     })
@@ -318,6 +319,7 @@ async def test_update_that_changes_nothing_sends_nothing():
     ([READ, {**READ, "id": 8}], {"product": "Solar Panel", "price": 1},
      "2 products are named 'Solar Panel' (ids 7, 8): give the id as product."),
     ([], {"product": "Solar Panel", "price": 1}, "No product named 'Solar Panel'. Find it with product.lookup"),
+    ([], {"product": "99", "price": 1}, "No product has the id 99"),
     ([READ], {"product": "Solar Panel", "fields": {"Legacy Code": None}}, "'Legacy Code' is turned off"),
     ([READ], {"product": "Solar Panel", "price": -5}, "price must be 0 or more"),
 ])
