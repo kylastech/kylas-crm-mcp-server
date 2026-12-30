@@ -1030,24 +1030,10 @@ async def search_leads_logic(
 ) -> str:
     """Search leads with jsonRule; only filterable fields allowed. Uses current user timezone for date/datetime filters when timeZone is not provided."""
     fields_list = await _fetch_lead_fields()
-    filterable_map = _get_filterable_fields_map(fields_list)
+    filterable_map = filterable_fields("lead", fields_list)
     if not filterable_map:
         return "No filterable lead fields found for this tenant."
-    default_tz = None
-    date_field_types = {"DATETIME_PICKER", "DATE", "DATE_PICKER"}
-    for f in filters:
-        fn = f.get("field")
-        if fn and fn in filterable_map and filterable_map[fn].get("type") in date_field_types and not f.get("timeZone"):
-            try:
-                user = await _fetch_current_user()
-                default_tz = user.get("timezone") or DEFAULT_TIMEZONE
-            except Exception:
-                default_tz = DEFAULT_TIMEZONE
-            break
-    json_rule, err = _build_search_json_rule(
-        filters, filterable_map, default_timezone=default_tz,
-        internal_name_fields=_BUCKET_PICKLIST_RULES.get("lead", {}).get("internal_name", set()),
-    )
+    json_rule, err = await search_rule("lead", filters, filterable_map)
     if err:
         return f"Invalid filters: {err}"
     payload = {
@@ -1358,28 +1344,10 @@ async def search_contacts_logic(
 ) -> str:
     """Search contacts with jsonRule; only filterable fields allowed."""
     fields_list = await _fetch_contact_fields()
-    filterable_map = _get_filterable_fields_map(fields_list)
-    # Add associated entity fields which are filterable but may not be marked as such in schema
-    for associated_field in ["associatedLeads", "associatedDeals", "associatedCompanies"]:
-        if associated_field not in filterable_map:
-            filterable_map[associated_field] = {"type": "LOOK_UP", "standard": True}
+    filterable_map = filterable_fields("contact", fields_list)
     if not filterable_map:
         return "No filterable contact fields found for this tenant."
-    default_tz = None
-    date_field_types = {"DATETIME_PICKER", "DATE", "DATE_PICKER"}
-    for f in filters:
-        fn = f.get("field")
-        if fn and fn in filterable_map and filterable_map[fn].get("type") in date_field_types and not f.get("timeZone"):
-            try:
-                user = await _fetch_current_user()
-                default_tz = user.get("timezone") or DEFAULT_TIMEZONE
-            except Exception:
-                default_tz = DEFAULT_TIMEZONE
-            break
-    json_rule, err = _build_search_json_rule(
-        filters, filterable_map, default_timezone=default_tz,
-        internal_name_fields=_BUCKET_PICKLIST_RULES.get("contact", {}).get("internal_name", set()),
-    )
+    json_rule, err = await search_rule("contact", filters, filterable_map)
     if err:
         return f"Invalid filters: {err}"
     payload = {
@@ -1658,28 +1626,10 @@ async def search_tasks_logic(
 ) -> str:
     """Search tasks with jsonRule; only filterable fields allowed."""
     fields_list = await _fetch_task_fields()
-    filterable_map = _get_filterable_fields_map(fields_list)
-    # Add associated entity fields which are filterable but may not be marked as such in schema
-    for associated_field in ["associatedLeads", "associatedContacts", "associatedDeals", "associatedCompanies"]:
-        if associated_field not in filterable_map:
-            filterable_map[associated_field] = {"type": "LOOK_UP", "standard": True}
+    filterable_map = filterable_fields("task", fields_list)
     if not filterable_map:
         return "No filterable task fields found for this tenant."
-    default_tz = None
-    date_field_types = {"DATETIME_PICKER", "DATE", "DATE_PICKER"}
-    for f in filters:
-        fn = f.get("field")
-        if fn and fn in filterable_map and filterable_map[fn].get("type") in date_field_types and not f.get("timeZone"):
-            try:
-                user = await _fetch_current_user()
-                default_tz = user.get("timezone") or DEFAULT_TIMEZONE
-            except Exception:
-                default_tz = DEFAULT_TIMEZONE
-            break
-    json_rule, err = _build_search_json_rule(
-        filters, filterable_map, default_timezone=default_tz,
-        internal_name_fields=_BUCKET_PICKLIST_RULES.get("task", {}).get("internal_name", set()),
-    )
+    json_rule, err = await search_rule("task", filters, filterable_map)
     if err:
         return f"Invalid filters: {err}"
     payload = {
@@ -2527,21 +2477,10 @@ async def search_deals_logic(
 ) -> str:
     """Search deals with jsonRule; only filterable fields allowed. Uses current user timezone for date/datetime filters."""
     fields_list = await _fetch_deal_fields()
-    filterable_map = _get_filterable_fields_map(fields_list)
+    filterable_map = filterable_fields("deal", fields_list)
     if not filterable_map:
         return "No filterable deal fields found for this tenant."
-    default_tz = None
-    date_field_types = {"DATETIME_PICKER", "DATE", "DATE_PICKER"}
-    for f in filters:
-        fn = f.get("field")
-        if fn and fn in filterable_map and filterable_map[fn].get("type") in date_field_types and not f.get("timeZone"):
-            try:
-                user = await _fetch_current_user()
-                default_tz = user.get("timezone") or DEFAULT_TIMEZONE
-            except Exception:
-                default_tz = DEFAULT_TIMEZONE
-            break
-    json_rule, err = _build_deal_search_json_rule(filters, filterable_map, default_timezone=default_tz)
+    json_rule, err = await search_rule("deal", filters, filterable_map)
     if err:
         return f"Invalid filters: {err}"
     payload = {
@@ -3012,21 +2951,10 @@ async def search_companies_logic(
 ) -> str:
     """Search companies with jsonRule; only filterable fields allowed."""
     fields_list = await _fetch_company_fields()
-    filterable_map = _get_filterable_fields_map(fields_list)
+    filterable_map = filterable_fields("company", fields_list)
     if not filterable_map:
         return "No filterable company fields found for this tenant."
-    default_tz = None
-    date_field_types = {"DATETIME_PICKER", "DATE", "DATE_PICKER"}
-    for f in filters:
-        fn = f.get("field")
-        if fn and fn in filterable_map and filterable_map[fn].get("type") in date_field_types and not f.get("timeZone"):
-            try:
-                user = await _fetch_current_user()
-                default_tz = user.get("timezone") or DEFAULT_TIMEZONE
-            except Exception:
-                default_tz = DEFAULT_TIMEZONE
-            break
-    json_rule, err = _build_company_search_json_rule(filters, filterable_map, default_timezone=default_tz)
+    json_rule, err = await search_rule("company", filters, filterable_map)
     if err:
         return f"Invalid filters: {err}"
     payload = {
@@ -4928,3 +4856,41 @@ _BUCKET_PICKLIST_RULES: Dict[str, Dict[str, set]] = {
         "internal_name": set(),
     },
 }
+
+
+# The look-up fields an entity's search takes that its fields do not mark filterable.
+_SEARCH_LOOKUPS: Dict[str, Tuple[str, ...]] = {
+    "contact": ("associatedLeads", "associatedDeals", "associatedCompanies"),
+    "task": ("associatedLeads", "associatedContacts", "associatedDeals", "associatedCompanies"),
+}
+
+
+def filterable_fields(entity: str, fields: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """The fields <entity>.search filters on (lead, contact, deal, company, task), by name: {type, standard}."""
+    filterable_map = _get_filterable_fields_map(fields)
+    for name in _SEARCH_LOOKUPS.get(entity, ()):
+        filterable_map.setdefault(name, {"type": "LOOK_UP", "standard": True})
+    return filterable_map
+
+
+async def search_rule(entity: str, filters: List[Dict[str, Any]],
+                      filterable_map: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Any], Optional[str]]:
+    """<entity>.search's filters as Kylas's jsonRule, or the error naming what is wrong: (jsonRule, error).
+    A date filter without a timeZone is in the current user's."""
+    default_tz = None
+    date_field_types = {"DATETIME_PICKER", "DATE", "DATE_PICKER"}
+    for f in filters:
+        fn = f.get("field")
+        if fn and fn in filterable_map and filterable_map[fn].get("type") in date_field_types and not f.get("timeZone"):
+            try:
+                user = await _fetch_current_user()
+                default_tz = user.get("timezone") or DEFAULT_TIMEZONE
+            except Exception:
+                default_tz = DEFAULT_TIMEZONE
+            break
+    if entity == "deal":
+        return _build_deal_search_json_rule(filters, filterable_map, default_timezone=default_tz)
+    if entity == "company":
+        return _build_company_search_json_rule(filters, filterable_map, default_timezone=default_tz)
+    return _build_search_json_rule(filters, filterable_map, default_timezone=default_tz,
+                                   internal_name_fields=_BUCKET_PICKLIST_RULES[entity]["internal_name"])

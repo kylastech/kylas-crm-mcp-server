@@ -35,6 +35,7 @@ buckets:
   - user
   - email_template
   - goal
+  - smart_list
   - _meta
 
 intents:
