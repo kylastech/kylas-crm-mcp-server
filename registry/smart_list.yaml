@@ -40,8 +40,15 @@
     timeZone?} exactly as <entity>.search takes it: call
     build_payload("<entity>.search") for the entity's filterable fields,
     their operators and picklist options. A picklist value may be the
-    option's id, internal name or label; users (ownerId, createdBy, ...) by
-    id from user.lookup. Dates are in the user's timezone unless timeZone is
+    option's id, internal name or label. A look-up field takes ids, as in
+    <entity>.search: find each first by name with its lookup (list_tool ->
+    build_payload -> execute_request), never guess one: users (ownerId,
+    createdBy, updatedBy, assignedTo, ...) with user.lookup; pipeline with
+    pipeline.lookup, and its stages (pipelineStage) with pipeline.details;
+    products with product.lookup; campaign with campaign.lookup; associated
+    leads, contacts, deals or companies with <that entity>.search_by_term.
+    Several matches: list them and ask which one is meant. Dates are in the
+    user's timezone unless timeZone is
     given; relative operators (today, current_month, last_seven_days, ...)
     keep the list current. Every filter must match. columns: optional, the
     list's columns by field name or header, in order; by default the
