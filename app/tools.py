@@ -29,6 +29,7 @@ from app.config_write import AlreadyExistsError
 from app.email_templates import (create_email_template_logic, email_template_variables_logic,
                                  search_email_templates_logic, set_email_template_active_logic,
                                  update_email_template_logic)
+from app.smart_lists import create_smart_list_logic, search_smart_lists_logic, update_smart_list_logic
 from app.fields import create_field_logic, set_field_active_logic, update_field_logic
 from app.goals import (create_goal_logic, goal_options_logic, search_goals_logic, set_goal_active_logic,
                        update_goal_logic)
@@ -1479,6 +1480,7 @@ for _name in (
     "list_email_template_variables", "search_email_templates", "create_email_template", "update_email_template",
     "set_email_template_active",
     "list_goal_options", "search_goals", "create_goal", "update_goal", "set_goal_active",
+    "search_smart_lists", "create_smart_list", "update_smart_list",
     "add_note", "cancel_meeting", "delete_meeting",
 ):
     _snapshot_original_tool_parameters(_name)
@@ -1544,6 +1546,9 @@ _REGISTRY_ID_TO_META_TOOL: Dict[str, str] = {
     "goal.create": "create_goal",
     "goal.update": "update_goal",
     "goal.set_active": "set_goal_active",
+    "smart_list.search": "search_smart_lists",
+    "smart_list.create": "create_smart_list",
+    "smart_list.update": "update_smart_list",
 }
 
 
@@ -1750,6 +1755,9 @@ _SETUP_ROUTERS: Dict[str, Any] = {
     "goal.create": create_goal_logic,
     "goal.update": update_goal_logic,
     "goal.set_active": set_goal_active_logic,
+    "smart_list.search": search_smart_lists_logic,
+    "smart_list.create": create_smart_list_logic,
+    "smart_list.update": update_smart_list_logic,
 }
 
 

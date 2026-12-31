@@ -1,7 +1,8 @@
 """What the tools that change a tenant's configuration (fields, pipelines,
-products, profiles, teams, users, email templates) share: the Kylas call, the
+products, profiles, teams, users, email templates, smart lists) share: the Kylas call, the
 ALREADY_EXISTS answer, the payload checks each of them makes the same way,
 the options an error offers, and the check that a save would change nothing."""
+import json
 from difflib import get_close_matches
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -137,12 +138,23 @@ async def call(method: str, path: str, operation: str, body: Optional[Dict[str, 
         return await handle_api_response(response, operation)
 
 
-async def read(path: str, operation: str, missing: str) -> Dict[str, Any]:
-    """One record read by id (GET path); none with that id (Kylas's 404) is refused with missing."""
+def error_code(error: KylasAPIError) -> Optional[str]:
+    """The code of a Kylas refusal ("errorCode" or "code" in its body), if it has one."""
+    try:
+        body = json.loads(error.response_body or "")
+    except ValueError:
+        return None
+    code = body.get("errorCode") or body.get("code") if isinstance(body, dict) else None
+    return str(code) if code is not None else None
+
+
+async def read(path: str, operation: str, missing: str, codes: Tuple[str, ...] = ()) -> Dict[str, Any]:
+    """One record read by id (GET path); none with that id (Kylas's 404, or a refusal with one of the
+    service's codes for it) is refused with missing."""
     try:
         data = await call("GET", path, operation)
     except KylasAPIError as error:
-        if error.status_code == 404:
+        if error.status_code == 404 or (codes and error_code(error) in codes):
             raise ValueError(missing) from None
         raise
     return data if isinstance(data, dict) else {}

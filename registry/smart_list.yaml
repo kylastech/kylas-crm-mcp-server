@@ -1,0 +1,80 @@
+# registry/smart_list.yaml
+#
+# Smart lists: find them, create them, change them. Same split as field.yaml:
+# this file says what each operation is and how to use it; the request schema
+# is the hidden tool's own inputSchema in app/smart_lists.py, and
+# execute_request sends each id to its function in _SETUP_ROUTERS
+# (app/tools.py). create and update return a compact JSON object under "data":
+# {"id", "name", "entity", "filters": [{"field", "operator", "value"}],
+# "description"?, "kylas_own"?}; smart_list.search returns {"count", "total",
+# "page", "total_pages", "smart_lists": [...]}.
+
+- id: smart_list.search
+  bucket: smart_list
+  intent: search
+  method: POST
+  path: /v1/search-lists/fetch/{entity}
+  dynamic_fields: false
+  description: "Find an entity's smart lists (saved list views) by name or description."
+  usage_notes: >
+    entity: lead, contact, deal, company or task. text: words in the smart
+    list's name or description (case ignored); none lists every smart list of
+    the entity the caller can see: their own, and Kylas's own lists
+    (kylas_own: true, e.g. All leads), which every user sees. Each comes with
+    its filters. One page of 50, by name; page is 0-based, and total_pages
+    says whether there are more: fetch the next page only when asked.
+  example: {entity: "lead", text: "hot"}
+
+- id: smart_list.create
+  bucket: smart_list
+  intent: create
+  method: POST
+  path: /v1/search-lists/{entity}
+  dynamic_fields: false
+  description: "Create a smart list: a saved, named list of one entity's records with its filters and columns."
+  usage_notes: >
+    entity: lead, contact, deal, company or task. name: 1 to 255 characters,
+    not another smart list's of that entity in the tenant (other users'
+    included). description: optional, up to 2550 characters. filters:
+    optional (none lists every record), each {field, operator, value,
+    timeZone?} exactly as <entity>.search takes it: call
+    build_payload("<entity>.search") for the entity's filterable fields,
+    their operators and picklist options. A picklist value may be the
+    option's id, internal name or label. A look-up field takes ids, as in
+    <entity>.search: find each first by name with its lookup (list_tool ->
+    build_payload -> execute_request), never guess one: users (ownerId,
+    createdBy, updatedBy, assignedTo, ...) with user.lookup; pipeline with
+    pipeline.lookup, and its stages (pipelineStage) with pipeline.details;
+    products with product.lookup; campaign with campaign.lookup; associated
+    leads, contacts, deals or companies with <that entity>.search_by_term.
+    Several matches: list them and ask which one is meant. Dates are in the
+    user's timezone unless timeZone is
+    given; relative operators (today, current_month, last_seven_days, ...)
+    keep the list current. Every filter must match. columns: optional, the
+    list's columns by field name or header, in order; by default the
+    entity's default list columns, as Kylas's list page starts with. The
+    smart list is the caller's own: other users see it only if they may read
+    every list. If one with this name already exists the answer is error
+    ALREADY_EXISTS with error.existing {id, name, entity, filters}: use it
+    (change it with smart_list.update), do not create another.
+  example: {entity: "lead", name: "Hot leads this month", filters: [{field: "createdAt", operator: "current_month"}, {field: "source", operator: "equal", value: "Website"}]}
+
+- id: smart_list.update
+  bucket: smart_list
+  intent: update
+  method: PUT
+  path: /v1/search-lists/{entity}/{id}
+  dynamic_fields: false
+  description: "Rename a smart list or change its description, filters or columns."
+  usage_notes: >
+    entity: the smart list's entity (lead, contact, deal, company or task).
+    smart_list: its name or id (smart_list.search finds them). Give only
+    what changes, at least one of: new_name (1 to 255 characters, not
+    another smart list's of that entity); description ("" clears it);
+    filters: the whole new set, replacing the current one (smart_list.search
+    shows it), each as in smart_list.create ([] clears them: the list shows
+    every record); columns: the whole new set, in order. What is not given
+    is kept. Kylas's own lists (kylas_own: true, e.g. All leads) are not
+    changed: every user sees them; create a smart list instead. Nothing is
+    sent when nothing differs.
+  example: {entity: "lead", smart_list: "Hot leads this month", filters: [{field: "createdAt", operator: "current_month"}, {field: "source", operator: "in", value: ["Website", "Google"]}]}

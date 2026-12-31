@@ -38,8 +38,8 @@ from typing import Any, Dict, List, Optional
 import css_inline
 
 from app.client import KylasAPIError
-from app.config_write import (READ_HINTS, WRITE_HINTS, AlreadyExistsError, call, choices, flag, listing, norm,
-                               only, page_number, read, text)
+from app.config_write import (READ_HINTS, WRITE_HINTS, AlreadyExistsError, call, choices, error_code, flag, listing,
+                               norm, only, page_number, read, text)
 from app.server import mcp
 
 _TEMPLATES = "/v1/email-templates"
@@ -334,13 +334,6 @@ async def _find(wanted: Any, key: str) -> Dict[str, Any]:
     raise ValueError(missing)
 
 
-def _code(error: KylasAPIError) -> Optional[str]:
-    try:
-        return str(json.loads(error.response_body or "").get("errorCode"))
-    except (ValueError, AttributeError):
-        return None
-
-
 # --- email_template.variables / email_template.search ------------------------------------
 
 async def email_template_variables_logic(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -385,7 +378,7 @@ async def create_email_template_logic(payload: Dict[str, Any]) -> Dict[str, Any]
     try:
         created = await call("POST", _TEMPLATES, "Create email template", body)
     except KylasAPIError as error:
-        if _code(error) == "01603011":  # the name is taken by a template the caller cannot see
+        if error_code(error) == "01603011":  # the name is taken by a template the caller cannot see
             raise AlreadyExistsError(f"Another user's email template is already named {name!r}, one the caller "
                                      "cannot see: choose another name.", {"name": name}) from error
         raise
@@ -418,7 +411,7 @@ async def update_email_template_logic(payload: Dict[str, Any]) -> Dict[str, Any]
     try:
         saved = await call("PUT", f"{_TEMPLATES}/{template.get('id')}", "Update email template", body)
     except KylasAPIError as error:
-        if new_name and _code(error) == "01603011":  # the name is taken by a template the caller cannot see
+        if new_name and error_code(error) == "01603011":  # the name is taken by a template the caller cannot see
             raise ValueError(f"Another user's email template is already named {new_name!r}, one the caller "
                              "cannot see: choose another name") from error
         raise
